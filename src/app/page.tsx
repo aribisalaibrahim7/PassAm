@@ -3,16 +3,31 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, BookOpen, Zap, WifiOff, Sparkles, ArrowUpRight } from "lucide-react";
+import { createClient } from "@/utils/supabase/client";
 
 export default function Home() {
   const [hasSession, setHasSession] = useState(false);
 
   useEffect(() => {
-    // Check if user has a standard Supabase session or a demo session
-    const isDemo = document.cookie.includes("passam_demo_session=true");
-    setTimeout(() => {
-      setHasSession(isDemo);
-    }, 0);
+    async function checkSession() {
+      const isDemo = document.cookie
+        .split(";")
+        .some((c) => c.trim() === "passam_demo_session=true");
+      if (isDemo) {
+        setHasSession(true);
+        return;
+      }
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        setHasSession(!!user);
+      } catch {
+        setHasSession(false);
+      }
+    }
+    checkSession();
   }, []);
 
   return (
@@ -34,7 +49,7 @@ export default function Home() {
           </h1>
           
           <p className="text-lg md:text-xl text-muted-foreground max-w-2xl mx-auto font-medium leading-relaxed">
-            The personalized offline-first AI tutor tailored for Nigerian universities. Built to deliver lightning responses, auto-curated flashcards, and high-performance study aids.
+            Your offline-ready AI study companion for secondary school and university. Get clear explanations, syllabus-based practice, and study tools for WAEC, NECO, JAMB, and university courses.
           </p>
         </div>
 
@@ -78,20 +93,20 @@ export default function Home() {
               href="/dashboard"
               className="inline-flex items-center gap-2 bg-gradient-to-r from-primary to-accent hover:from-primary/95 hover:to-accent/95 text-primary-foreground px-10 py-5 rounded-2xl font-bold transition-all hover:scale-[1.03] active:scale-95 shadow-xl shadow-primary/20 hover:shadow-primary/35 cursor-pointer text-lg"
             >
-              Enter Student Dashboard
+              Continue Learning
               <ArrowRight size={22} />
             </Link>
           ) : (
             <>
               <Link 
-                href="/login"
+                href="/login?tab=register"
                 className="inline-flex items-center gap-2 bg-gradient-to-r from-primary to-accent hover:from-primary/95 hover:to-accent/95 text-primary-foreground px-10 py-5 rounded-2xl font-bold transition-all hover:scale-[1.03] active:scale-95 shadow-xl shadow-primary/20 hover:shadow-primary/35 cursor-pointer text-lg"
               >
                 Start Learning Now
                 <Sparkles size={20} className="animate-pulse" />
               </Link>
               <Link 
-                href="/login"
+                href="/login?tab=login"
                 className="inline-flex items-center gap-2 bg-foreground/5 hover:bg-foreground/10 text-foreground border border-border px-8 py-5 rounded-2xl font-semibold transition-all hover:scale-[1.03] active:scale-95 cursor-pointer text-lg"
               >
                 Sign In Portal <ArrowUpRight size={20} />

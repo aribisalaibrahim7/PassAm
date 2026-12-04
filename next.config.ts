@@ -1,38 +1,33 @@
 import type { NextConfig } from "next";
-// @ts-expect-error - next-pwa has missing types for some versions
-import withPWAInit from "next-pwa";
-
-const withPWA = withPWAInit({
-  dest: "public",
-  disable: process.env.NODE_ENV === "development",
-  register: true,
-  skipWaiting: true,
-});
+import withSerwistInit from "@serwist/next";
 
 const nextConfig: NextConfig = {
   turbopack: {},
 
-  // Add security and header-budget response headers to every route
+  // Add security and header-budget response headers
   async headers() {
     return [
       {
-        // Apply to all routes
+        // Security header across all routes (keep static assets cacheable for PWA)
         source: "/(.*)",
         headers: [
-          // Restrict cookie access from JavaScript where not needed
           {
             key: "X-Content-Type-Options",
             value: "nosniff",
           },
-          // Prevents the browser from caching sensitive pages
-          {
-            key: "Cache-Control",
-            value: "no-store, max-age=0",
-          },
-          // Documents our cookie budget policy for monitoring tools
           {
             key: "X-PassAm-Cookie-Policy",
             value: "max-single=3800B; max-total=14000B; limit=Vercel-16KB",
+          },
+        ],
+      },
+      {
+        // Dynamic API & auth routes must never be cached
+        source: "/api/(.*)",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "no-store, max-age=0",
           },
         ],
       },
@@ -50,4 +45,20 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default withPWA(nextConfig);
+const withSerwist = withSerwistInit({
+  additionalPrecacheEntries: [
+    { url: "/offline", revision: "v1" },
+    { url: "/quizzes", revision: "v1" },
+    { url: "/take", revision: "v1" },
+    { url: "/results", revision: "v1" },
+    { url: "/library", revision: "v1" },
+    { url: "/study-plan", revision: "v1" },
+    { url: "/analytics", revision: "v1" },
+  ],
+  swSrc: "src/app/sw.ts",
+  swDest: "public/sw.js",
+  disable: process.env.NODE_ENV === "development",
+  register: true,
+});
+
+export default withSerwist(nextConfig);

@@ -1,21 +1,64 @@
 import { NextResponse } from "next/server";
+import { requireApiAuth } from "@/utils/api-auth";
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req);
+  if (!auth.authorized && auth.response) return auth.response;
+
   try {
     const body = await req.json();
-    const { name, email, gpa, targetGpa, gpaScale, studyStreak, cardsMastered, upcomingEvents } = body;
+    const {
+      name,
+      email,
+      gpa,
+      targetGpa,
+      gpaScale,
+      studyStreak,
+      cardsMastered,
+      upcomingEvents,
+      track,
+      classLevel,
+      targetExam,
+    } = body ?? {};
 
-    const scale = gpaScale || "5.0";
-    const studentName = name || "Student";
-    const studentEmail = email || "student@university.edu.ng";
-    const currentGpa = gpa || (scale === "4.0" ? "3.20" : "4.20");
-    const targetGpaValue = targetGpa || (scale === "4.0" ? "3.50" : "4.50");
-    const streak = studyStreak !== undefined ? studyStreak : 5;
-    const cards = cardsMastered !== undefined ? cardsMastered : 128;
-    const events = upcomingEvents && upcomingEvents.length > 0 ? upcomingEvents : [
-      { title: "MTH 201 Midterm Revision", type: "Reading Session", time: "Tomorrow at 10:00 AM" },
-      { title: "CSC 301 Semester Exams", type: "Exam", time: "In 3 days" }
-    ];
+    const numericScale = Number(gpaScale) === 4 ? 4 : 5;
+    const isExamPrep = track === "exam_prep";
+    const studentName = escapeHtml(name || "Student");
+    const studentEmail = escapeHtml(email || "student@passam.app");
+    const rawCurrentGpa = Number(gpa);
+    const rawTargetGpa = Number(targetGpa);
+    const currentGpaNum = Number.isFinite(rawCurrentGpa) ? rawCurrentGpa : numericScale === 4 ? 3.2 : 4.2;
+    const targetGpaNum = Number.isFinite(rawTargetGpa) ? rawTargetGpa : numericScale === 4 ? 3.5 : 4.5;
+    const currentGpa = escapeHtml(gpa || currentGpaNum.toFixed(2));
+    const targetGpaValue = escapeHtml(targetGpa || targetGpaNum.toFixed(2));
+    const streak = Number.isFinite(Number(studyStreak)) ? Number(studyStreak) : 5;
+    const cards = Number.isFinite(Number(cardsMastered)) ? Number(cardsMastered) : 128;
+    const rawEvents =
+      Array.isArray(upcomingEvents) && upcomingEvents.length > 0
+        ? upcomingEvents
+        : isExamPrep
+          ? [
+              { title: `${classLevel || "School"} revision session`, type: "Reading Session", time: "Tomorrow" },
+              { title: `${targetExam || "School"} practice`, type: "Exam", time: "In 3 days" },
+            ]
+          : [
+              { title: "Course revision session", type: "Reading Session", time: "Tomorrow" },
+              { title: "Semester exam practice", type: "Exam", time: "In 3 days" },
+            ];
+    const events = rawEvents.slice(0, 3).map((ev: { title?: unknown; type?: unknown; time?: unknown }) => ({
+      title: escapeHtml(ev?.title ?? "Study Event"),
+      type: escapeHtml(ev?.type ?? "Reading"),
+      time: escapeHtml(ev?.time ?? "Upcoming"),
+    }));
 
     // Gorgeous glassmorphic visual HTML email template tailored for modern transactional mailers
     const htmlEmailTemplate = `
@@ -171,7 +214,7 @@ export async function POST(req: Request) {
       margin-top: 30px;
       margin-bottom: 12px;
       padding-bottom: 6px;
-      border-b: 1px solid rgba(255, 255, 255, 0.05);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     }
     .timetable-list {
       margin: 0 0 30px 0;
@@ -238,7 +281,7 @@ export async function POST(req: Request) {
     }
     .footer {
       text-align: center;
-      border-t: 1px solid rgba(255, 255, 255, 0.05);
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
       padding-top: 25px;
       margin-top: 20px;
     }
@@ -272,7 +315,7 @@ export async function POST(req: Request) {
       <!-- Welcome introduction -->
       <h2 class="welcome-text">Keep the momentum going, ${studentName}!</h2>
       <p class="intro-paragraph">
-        Here is your daily revision reminder and study progress digest. Reviewing active recall cards for just 10 minutes today keeps your academic milestones on target and secures your goals.
+        Here is your daily revision reminder and study progress digest. Reviewing active recall cards for just 10 minutes today helps you make steady progress toward your learning goals.
       </p>
 
       <!-- 1. Streak Tracker -->
@@ -286,31 +329,38 @@ export async function POST(req: Request) {
 
       <!-- 2. Progress Cards -->
       <div class="metrics-grid">
-        <!-- GPA Progress -->
+        ${isExamPrep ? `
+        <div class="metric-col">
+          <p class="metric-val">${escapeHtml(targetExam || "Exam prep")}</p>
+          <p class="metric-label">Learning pathway</p>
+          <p style="font-size: 9px; color: #94a3b8; margin: 6px 0 0 0; font-weight: 600;">Class: ${escapeHtml(classLevel || "Not set")}</p>
+        </div>
+        ` : `
         <div class="metric-col">
           <p class="metric-val">${currentGpa}</p>
           <p class="metric-label">Current GPA</p>
           <div class="progress-bar-container" title="Target: ${targetGpaValue}">
-            <div class="progress-bar-fill" style="width: ${Math.min((Number(currentGpa) / Number(scale)) * 100, 100)}%;"></div>
+            <div class="progress-bar-fill" style="width: ${Math.min(Math.max((currentGpaNum / numericScale) * 100, 0), 100)}%;"></div>
           </div>
-          <p style="font-size: 9px; color: #94a3b8; margin: 6px 0 0 0; font-weight: 600;">Target: ${targetGpaValue} / ${Number(scale).toFixed(2)}</p>
+          <p style="font-size: 9px; color: #94a3b8; margin: 6px 0 0 0; font-weight: 600;">Target: ${targetGpaValue} / ${numericScale.toFixed(2)}</p>
         </div>
+        `}
 
         <!-- Mastered Cards count -->
         <div class="metric-col">
           <p class="metric-val">${cards}</p>
           <p class="metric-label">Cards Mastered</p>
           <div class="progress-bar-container" style="background: rgba(16, 185, 129, 0.15);">
-            <div class="progress-bar-fill" style="background: #10b981; width: ${Math.min((cards / 250) * 100, 100)}%;"></div>
+            <div class="progress-bar-fill" style="background: #10b981; width: ${Math.min(Math.max((cards / 250) * 100, 0), 100)}%;"></div>
           </div>
           <p style="font-size: 9px; color: #94a3b8; margin: 6px 0 0 0; font-weight: 600;">Level Limit: 250</p>
         </div>
       </div>
 
       <!-- 3. Upcoming events -->
-      <h4 class="section-title">📅 Academic Schedule</h4>
+      <h4 class="section-title">📅 Study Schedule</h4>
       <div class="timetable-list">
-        ${events.slice(0, 3).map((ev: any) => `
+        ${events.map((ev) => `
           <div class="timetable-item">
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <h5 class="event-title" style="margin: 0; font-size: 13px;">${ev.title}</h5>
@@ -325,7 +375,7 @@ export async function POST(req: Request) {
       <div class="study-tip-card">
         <h4 class="tip-title">💡 Active Recall Study Tip</h4>
         <p class="tip-text">
-          Instead of just re-reading lecture slides, test your memory. Launch an AI assessment quiz in PassAm or review your dynamic flashcard deck. Active recall creates stronger neural pathways, helping you retain up to 150% more facts during exams!
+          Instead of just re-reading class notes, test your memory. Launch an AI practice quiz in PassAm or review your flashcard deck. Active recall builds stronger recall and helps you feel more prepared for assessments.
         </p>
       </div>
 

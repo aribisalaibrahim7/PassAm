@@ -1,7 +1,11 @@
 import { DeepgramClient, ListenV1Response } from "@deepgram/sdk";
 import { NextResponse } from "next/server";
+import { requireApiAuth } from "@/utils/api-auth";
 
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req);
+  if (!auth.authorized && auth.response) return auth.response;
+
   try {
     const formData = await req.formData();
     const file = formData.get("file") as Blob | null;
@@ -10,12 +14,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No audio file provided" }, { status: 400 });
     }
 
-    // Check if demo bypass session cookie is active or deepgram key is missing
-    const cookieHeader = req.headers.get("cookie") || "";
-    const isDemo = cookieHeader.includes("passam_demo_session=true");
     const deepgramKey = process.env.DEEPGRAM_API_KEY;
 
-    if (isDemo || !deepgramKey) {
+    if (auth.isDemo || !deepgramKey) {
       // Return a simulated, relevant academic study question
       const sampleTranscripts = [
         "Explain memory-mapped I/O in systems programming.",

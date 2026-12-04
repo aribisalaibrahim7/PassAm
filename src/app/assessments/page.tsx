@@ -2,12 +2,90 @@
 
 import { useState, useEffect, useRef } from "react";
 import { createClient } from "@/utils/supabase/client";
-import { BrainCircuit, BookOpen, Clock, ChevronRight, CheckCircle2, Play, Sparkles, Loader2, ArrowRight, X, Award, RotateCcw, AlertTriangle, HelpCircle, History, BookOpenCheck, Flame, BookCopy, Calendar, ChevronLeft, Check } from "lucide-react";
+import { BrainCircuit, Clock, ChevronRight, CheckCircle2, Sparkles, Loader2, X, Award, RotateCcw, AlertTriangle, History, BookOpenCheck, Flame, BookCopy, Calendar, ChevronLeft, Check } from "lucide-react";
 import { calculateStreakUpdate } from "@/utils/streak";
 import { setPassamCookie, buildCookieProfile, readCookieProfile } from "@/utils/cookies";
+import {
+  readDemoProfileStorage,
+  mergeDemoProfileStorage,
+  readDemoArraysStorage,
+  mergeDemoArraysStorage,
+  type DemoArraysStorage,
+} from "@/utils/demo-storage";
+
+type AssessmentAttempt = NonNullable<DemoArraysStorage["quizAttempts"]>[number] & {
+  created_at?: string;
+};
+type AssessmentSession = NonNullable<DemoArraysStorage["recentSessions"]>[number];
+
+type AssessmentUser = {
+  name: string;
+  email: string | null;
+  university: string;
+  targetGpa: string;
+  currentGpa: string;
+  gpaScale?: string;
+  studyStreak: number;
+  lastStudyDate: string;
+  cardsMastered: number;
+  quizAttempts: AssessmentAttempt[];
+  recentSessions: AssessmentSession[];
+  isDemo: boolean;
+};
+
+function normalizeAttempt(value: unknown): AssessmentAttempt {
+  const raw =
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const score = typeof raw.score === "number" ? raw.score : 0;
+  const total = typeof raw.total === "number" ? raw.total : 0;
+  const percentage =
+    typeof raw.percentage === "number"
+      ? raw.percentage
+      : total > 0
+        ? Math.round((score / total) * 100)
+        : 0;
+  const dateSource =
+    typeof raw.time === "string"
+      ? raw.time
+      : typeof raw.created_at === "string"
+        ? raw.created_at
+        : undefined;
+  const formattedDate =
+    (typeof raw.date === "string" && raw.date) ||
+    (dateSource
+      ? new Date(dateSource).toLocaleDateString("en-NG", {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "Just now");
+  const inferredType =
+    (typeof raw.type === "string" && raw.type) ||
+    (typeof raw.title === "string" && raw.title.startsWith("Deck Review:")
+      ? "Flashcards"
+      : "Lesson");
+
+  return {
+    ...raw,
+    id: typeof raw.id === "string" ? raw.id : undefined,
+    course: typeof raw.course === "string" ? raw.course : undefined,
+    title: typeof raw.title === "string" ? raw.title : "Assessment",
+    type: inferredType,
+    score,
+    total,
+    percentage,
+    grade: typeof raw.grade === "string" ? raw.grade : "",
+    date: formattedDate,
+    time: typeof raw.time === "string" ? raw.time : undefined,
+    created_at: typeof raw.created_at === "string" ? raw.created_at : undefined,
+  };
+}
 
 export default function Assessments() {
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<AssessmentUser | null>(null);
   const [loadingUser, setLoadingUser] = useState(true);
 
   // Navigation tab for the main dashboard area: "builder" or "history"
@@ -18,6 +96,7 @@ export default function Assessments() {
   const [format, setFormat] = useState<"Flashcards" | "Quiz" | "Test" | "Exam">("Flashcards");
   const [itemCount, setItemCount] = useState<number>(10);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationError, setGenerationError] = useState<string | null>(null);
 
   // Live Immersive Dedicated Flashcard State
   const [activeFlashcardDeck, setActiveFlashcardDeck] = useState<{
@@ -47,10 +126,12 @@ export default function Assessments() {
   const [selfGradingScore, setSelfGradingScore] = useState<boolean[]>([]); // User checks if theory answers are correct
   const [examSubmitted, setExamSubmitted] = useState(false);
   const [examScore, setExamScore] = useState(0);
+  const [lastAttemptId, setLastAttemptId] = useState<string | null>(null);
 
   // Time-based Test States
   const [secondsRemaining, setSecondsRemaining] = useState<number>(0);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerStartedRef = useRef(false);
+  const submitAssessmentRef = useRef<(() => Promise<void>) | null>(null);
 
   // Sync / Success status alert
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -75,64 +156,35 @@ export default function Assessments() {
 
         setUser({
           name: authUser.user_metadata?.name || authUser.email?.split("@")[0] || "Student",
-          email: authUser.email,
+          email: authUser.email ?? null,
           university: authUser.user_metadata?.university || "",
           targetGpa: authUser.user_metadata?.target_gpa || "0.00",
           currentGpa: authUser.user_metadata?.current_gpa || "0.00",
           studyStreak: authUser.user_metadata?.study_streak ?? 0,
           lastStudyDate: authUser.user_metadata?.last_study_date || "",
           cardsMastered: authUser.user_metadata?.cards_mastered ?? 0,
-          quizAttempts: dbAttempts || [],
+          quizAttempts: (dbAttempts || []).map(normalizeAttempt),
           recentSessions: dbSessions || [],
           isDemo: false,
         });
       } else {
         // Read identity from cookie (abbreviated keys handled by readCookieProfile)
         const cp = readCookieProfile();
-        let customName = cp.name;
-        let customUni  = cp.university;
-        let customGpa  = cp.currentGpa;
-        let targetGpa  = cp.targetGpa;
-        let gpaScale   = cp.gpaScale;
-
-        // Read runtime metrics from localStorage (never stored in cookies)
-        let studyStreak = 0;
-        let lastStudyDate = "";
-        let cardsMastered = 0;
-        let quizAttempts: any[] = [];
-        let recentSessions: any[] = [];
-
-        const lsProfile = localStorage.getItem("passam_demo_profile");
-        if (lsProfile) {
-          try {
-            const p = JSON.parse(lsProfile);
-            if (p.studyStreak   !== undefined) studyStreak   = p.studyStreak;
-            if (p.lastStudyDate !== undefined) lastStudyDate = p.lastStudyDate;
-            if (p.cardsMastered !== undefined) cardsMastered = p.cardsMastered;
-          } catch { /* ignored */ }
-        }
-
-        const arraysStr = localStorage.getItem("passam_demo_arrays");
-        if (arraysStr) {
-          try {
-            const parsed = JSON.parse(arraysStr);
-            if (parsed.quizAttempts)  quizAttempts  = parsed.quizAttempts;
-            if (parsed.recentSessions) recentSessions = parsed.recentSessions;
-          } catch { /* ignored */ }
-        }
+        const lsProfile = readDemoProfileStorage();
+        const lsArrays = readDemoArraysStorage();
 
         setUser({
-          name: customName,
-          email: "demo.student@unilag.edu.ng",
-          university: customUni,
-          targetGpa,
-          currentGpa: customGpa,
-          gpaScale,
-          studyStreak,
-          lastStudyDate,
-          cardsMastered,
-          quizAttempts,
-          recentSessions,
+          name: lsProfile.name || cp.name,
+          email: "student@passam.app",
+          university: lsProfile.university ?? cp.university,
+          targetGpa: lsProfile.targetGpa ?? cp.targetGpa,
+          currentGpa: lsProfile.currentGpa ?? cp.currentGpa,
+          gpaScale: lsProfile.gpaScale ?? cp.gpaScale,
+          studyStreak: lsProfile.studyStreak ?? 0,
+          lastStudyDate: lsProfile.lastStudyDate ?? "",
+          cardsMastered: lsProfile.cardsMastered ?? 0,
+          quizAttempts: (lsArrays.quizAttempts || []).map(normalizeAttempt),
+          recentSessions: lsArrays.recentSessions || [],
           isDemo: true,
         });
       }
@@ -144,14 +196,13 @@ export default function Assessments() {
   };
 
   useEffect(() => {
+    // This starts an async Supabase/local-storage load; state changes happen after the external read completes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchStudentProfile();
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
   }, []);
 
   // Sync streaks and completed grades back to Supabase/Demo
-  const saveAssessmentMetrics = async (newQuizAttempt?: any, cardsCount?: number) => {
+  const saveAssessmentMetrics = async (newQuizAttempt?: AssessmentAttempt, cardsCount?: number) => {
     if (!user) return;
 
     const { streak: newStreak, lastStudyDate: newDate } = calculateStreakUpdate(
@@ -159,17 +210,28 @@ export default function Assessments() {
       user.lastStudyDate
     );
     const newCardsMastered = user.cardsMastered + (cardsCount || 0);
-    const updatedAttempts = newQuizAttempt 
-      ? [newQuizAttempt, ...(user.quizAttempts || [])] 
+    const attemptWithId = newQuizAttempt
+      ? {
+          ...newQuizAttempt,
+          id:
+            newQuizAttempt.id ||
+            (typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `attempt-${Date.now()}`),
+        }
+      : undefined;
+
+    const updatedAttempts = attemptWithId
+      ? [attemptWithId, ...(user.quizAttempts || [])]
       : (user.quizAttempts || []);
 
-    const updatedSessions = newQuizAttempt
+    const updatedSessions = attemptWithId
       ? [
           {
             id: "session-" + Date.now(),
-            course: newQuizAttempt.title.split(":")[0] || "Quiz",
-            title: newQuizAttempt.title,
-            detail: `Graded ${newQuizAttempt.grade} (${newQuizAttempt.score}/${newQuizAttempt.total})`,
+            course: attemptWithId.title.split(":")[0] || "Quiz",
+            title: attemptWithId.title,
+            detail: `Graded ${attemptWithId.grade} (${attemptWithId.score}/${attemptWithId.total})`,
             time: "Just now",
           },
           ...(user.recentSessions || [])
@@ -178,40 +240,40 @@ export default function Assessments() {
 
     try {
       if (user.isDemo) {
-        // Arrays go to localStorage ONLY — never in cookies (prevents HTTP 431 header bloat)
-        const arraysStr = localStorage.getItem("passam_demo_arrays");
-        const existingArrays = arraysStr ? JSON.parse(arraysStr) : {};
-        const updatedArrays = {
-          ...existingArrays,
+        // Merge safely so identity fields and upcomingEvents are never overwritten
+        mergeDemoArraysStorage({
           quizAttempts: updatedAttempts.slice(0, 50),
           recentSessions: updatedSessions.slice(0, 10),
-        };
-        localStorage.setItem("passam_demo_arrays", JSON.stringify(updatedArrays));
+        });
 
-        // Runtime metrics go to localStorage only — never in cookies
-        const lsMetrics = {
+        mergeDemoProfileStorage({
           studyStreak: newStreak,
           lastStudyDate: newDate,
           cardsMastered: newCardsMastered,
-        };
-        localStorage.setItem("passam_demo_profile", JSON.stringify(lsMetrics));
+        });
+
         // Cookie stores identity only (abbreviated keys, ~150 B)
         setPassamCookie("passam_demo_profile", JSON.stringify(buildCookieProfile({
-          name:       user.name,
+          name: user.name,
           university: user.university,
-          targetGpa:  user.targetGpa,
+          targetGpa: user.targetGpa,
           currentGpa: user.currentGpa,
-          gpaScale:   user.gpaScale,
+          gpaScale: user.gpaScale,
         })), 7);
 
-        setUser((prev: any) => ({
-          ...prev,
-          studyStreak: newStreak,
-          lastStudyDate: newDate,
-          cardsMastered: newCardsMastered,
-          quizAttempts: updatedAttempts,
-          recentSessions: updatedSessions
-        }));
+        if (attemptWithId) setLastAttemptId(attemptWithId.id);
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                studyStreak: newStreak,
+                lastStudyDate: newDate,
+                cardsMastered: newCardsMastered,
+                quizAttempts: updatedAttempts,
+                recentSessions: updatedSessions,
+              }
+            : prev
+        );
         setSaveStatus("Activity graded and saved in Demo session!");
       } else {
         const supabase = createClient();
@@ -229,20 +291,24 @@ export default function Assessments() {
         if (profileErr) throw profileErr;
 
         // 2. Save new quiz attempt if present to table
-        if (newQuizAttempt) {
+        if (attemptWithId) {
           const { error: attemptErr } = await supabase.from("quiz_attempts").insert({
+            id: attemptWithId.id,
             user_id: authUser.id,
-            course: newQuizAttempt.course || newQuizAttempt.title.split(":")[0] || "Quiz",
-            title: newQuizAttempt.title,
-            grade: newQuizAttempt.grade,
-            score: newQuizAttempt.score,
-            total: newQuizAttempt.total,
+            course: attemptWithId.course || attemptWithId.title.split(":")[0] || "Quiz",
+            title: attemptWithId.title,
+            type: attemptWithId.type || "Quiz",
+            grade: attemptWithId.grade,
+            score: attemptWithId.score,
+            total: attemptWithId.total,
+            percentage: attemptWithId.percentage,
           });
           if (attemptErr) throw attemptErr;
+          setLastAttemptId(attemptWithId.id);
         }
 
         // 3. Save new session to recent sessions table if present
-        if (newQuizAttempt && updatedSessions.length > 0) {
+        if (attemptWithId && updatedSessions.length > 0) {
           const latestSession = updatedSessions[0];
           const { error: sessionErr } = await supabase.from("recent_sessions").insert({
             id: latestSession.id,
@@ -255,14 +321,18 @@ export default function Assessments() {
           if (sessionErr) throw sessionErr;
         }
 
-        setUser((prev: any) => ({
-          ...prev,
-          studyStreak: newStreak,
-          lastStudyDate: newDate,
-          cardsMastered: newCardsMastered,
-          quizAttempts: updatedAttempts,
-          recentSessions: updatedSessions
-        }));
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                studyStreak: newStreak,
+                lastStudyDate: newDate,
+                cardsMastered: newCardsMastered,
+                quizAttempts: updatedAttempts,
+                recentSessions: updatedSessions,
+              }
+            : prev
+        );
         setSaveStatus("Activity synchronized with Supabase database tables!");
       }
       setTimeout(() => setSaveStatus(null), 3500);
@@ -271,31 +341,30 @@ export default function Assessments() {
     }
   };
 
-  // Adjust input count bounds dynamically when Format changes
-  useEffect(() => {
-    if (format === "Flashcards") setItemCount(10);
-    else if (format === "Quiz") setItemCount(10);
-    else if (format === "Test") setItemCount(5);
-    else if (format === "Exam") setItemCount(20);
-  }, [format]);
-
   // Live Timer Countdown handler for time-based Tests
   const startTimer = (seconds: number) => {
-    if (timerRef.current) clearInterval(timerRef.current);
+    timerStartedRef.current = true;
     setSecondsRemaining(seconds);
-    
-    timerRef.current = setInterval(() => {
-      setSecondsRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timerRef.current!);
-          // Trigger automatic submission on time exhaustion
-          handleAutoSubmit();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
   };
+
+  useEffect(() => {
+    if (!activeExam || format !== "Test" || examSubmitted || !timerStartedRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (secondsRemaining <= 1) {
+        timerStartedRef.current = false;
+        setSaveStatus("Time has run out — your written test was auto-submitted.");
+        void submitAssessmentRef.current?.();
+        return;
+      }
+
+      setSecondsRemaining(secondsRemaining - 1);
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [activeExam, format, examSubmitted, secondsRemaining]);
 
   // AI Active recall assessment generation triggers
   const handleGenerate = async (e: React.FormEvent) => {
@@ -303,12 +372,14 @@ export default function Assessments() {
     if (!topic.trim()) return;
 
     setIsGenerating(true);
+    setGenerationError(null);
     setActiveFlashcardDeck(null);
     setActiveExam(null);
     setIsFlipped(false);
     setActiveCardIndex(0);
     setMasteredCardsMap({});
     setExamSubmitted(false);
+    setLastAttemptId(null);
 
     try {
       if (format === "Flashcards") {
@@ -317,8 +388,11 @@ export default function Assessments() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ topic, count: itemCount }),
         });
-        
+
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to generate flashcards");
+        }
         if (data.flashcards && data.flashcards.length > 0) {
           // Open dynamic flashcards immersive page modal
           setActiveFlashcardDeck({
@@ -339,9 +413,12 @@ export default function Assessments() {
         });
 
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to generate assessment");
+        }
         if (data.exam) {
           setActiveExam(data.exam);
-          
+
           // Pre-populate empty buffers
           setExamSelections(new Array(data.exam.questions.length).fill(-1));
           setTheoryAnswers(new Array(data.exam.questions.length).fill(""));
@@ -353,31 +430,26 @@ export default function Assessments() {
           if (format === "Test") {
             startTimer(itemCount * 120); // E.g., 5 questions * 120 seconds = 10 minutes
           } else {
-            if (timerRef.current) clearInterval(timerRef.current);
+            timerStartedRef.current = false;
           }
         }
       }
     } catch (error) {
       console.error("Recall generation failed:", error);
-      alert("Failed to generate dynamic assessment. Check your MTG/Glo networks or API configuration and retry.");
+      const errMsg = error instanceof Error ? error.message : "Failed to generate dynamic assessment.";
+      setGenerationError(`${errMsg} Check your MTN/Glo network or API configuration and retry.`);
     } finally {
       setIsGenerating(false);
     }
   };
 
-  // Auto submit when countdown reaches zero
-  const handleAutoSubmit = () => {
-    alert("Time has run out! Auto-submitting your written test paper.");
-    submitWrittenAssessment();
-  };
-
   // Submit and grade objectives + short-written answers
   const submitWrittenAssessment = async () => {
     if (!activeExam) return;
-    if (timerRef.current) clearInterval(timerRef.current);
+    timerStartedRef.current = false;
 
     let objectiveScore = 0;
-    let totalScoreable = activeExam.questions.length;
+    const totalScoreable = activeExam.questions.length;
 
     // First, grade all objective/multiple choice questions
     activeExam.questions.forEach((q, idx) => {
@@ -386,16 +458,18 @@ export default function Assessments() {
       }
     });
 
-    // For theory, check if they typed an answer. Let's auto-score 1 point for any answer containing 
+    // For theory, check if they typed an answer. Auto-score 1 point for any answer containing
     // more than 4 words, then open active self-grading options so they can compare and adjust live!
     let initialTheoryScore = 0;
     const initialSelfGrading = [...selfGradingScore];
     activeExam.questions.forEach((q, idx) => {
       if (q.type === "theory") {
-        const words = theoryAnswers[idx].trim().split(/\s+/).filter(w => w.length > 0);
+        const words = (theoryAnswers[idx] || "").trim().split(/\s+/).filter(w => w.length > 0);
         if (words.length > 4) {
           initialTheoryScore += 1;
           initialSelfGrading[idx] = true; // Set self grading default
+        } else {
+          initialSelfGrading[idx] = false;
         }
       }
     });
@@ -405,7 +479,7 @@ export default function Assessments() {
     setSelfGradingScore(initialSelfGrading);
     setExamSubmitted(true);
 
-    const percent = Math.round((finalScore / totalScoreable) * 100);
+    const percent = totalScoreable > 0 ? Math.round((finalScore / totalScoreable) * 100) : 0;
     const grade = percent >= 75 ? "A" : percent >= 60 ? "B" : percent >= 45 ? "C" : "F";
 
     const attempt = {
@@ -421,26 +495,58 @@ export default function Assessments() {
     await saveAssessmentMetrics(attempt, 0);
   };
 
+  useEffect(() => {
+    submitAssessmentRef.current = submitWrittenAssessment;
+  });
+
   // Live adjustments when students check/uncheck self-grading boxes for written theory answers
-  const toggleSelfGrade = (idx: number, isCorrect: boolean) => {
+  const toggleSelfGrade = async (idx: number, isCorrect: boolean) => {
     if (!examSubmitted || !activeExam) return;
-    
-    setSelfGradingScore((prev) => {
-      const updated = [...prev];
-      updated[idx] = isCorrect;
-      
-      // Calculate new score sum
-      let score = 0;
-      activeExam.questions.forEach((q, qIdx) => {
-        if (q.type === "objective") {
-          if (examSelections[qIdx] === q.answer) score += 1;
-        } else {
-          if (updated[qIdx]) score += 1;
-        }
-      });
-      setExamScore(score);
-      return updated;
+
+    const updated = [...selfGradingScore];
+    updated[idx] = isCorrect;
+
+    // Calculate new score sum
+    let score = 0;
+    activeExam.questions.forEach((q, qIdx) => {
+      if (q.type === "objective") {
+        if (examSelections[qIdx] === q.answer) score += 1;
+      } else {
+        if (updated[qIdx]) score += 1;
+      }
     });
+
+    setSelfGradingScore(updated);
+    setExamScore(score);
+
+    const total = activeExam.questions.length;
+    const percent = total > 0 ? Math.round((score / total) * 100) : 0;
+    const grade = percent >= 75 ? "A" : percent >= 60 ? "B" : percent >= 45 ? "C" : "F";
+
+    if (!lastAttemptId || !user) return;
+
+    const updatedAttempts = user.quizAttempts.map((a) =>
+      a.id === lastAttemptId ? { ...a, score, percentage: percent, grade } : a
+    );
+    setUser((prev) => (prev ? { ...prev, quizAttempts: updatedAttempts } : prev));
+
+    try {
+      if (user.isDemo) {
+        mergeDemoArraysStorage({ quizAttempts: updatedAttempts.slice(0, 50) });
+      } else {
+        const supabase = createClient();
+        const { data: { user: authUser } } = await supabase.auth.getUser();
+        if (authUser) {
+          await supabase
+            .from("quiz_attempts")
+            .update({ score, grade, percentage: percent })
+            .eq("id", lastAttemptId)
+            .eq("user_id", authUser.id);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to persist updated self-grade score:", err);
+    }
   };
 
   const handleOptionSelect = (qIdx: number, optIdx: number) => {
@@ -454,7 +560,7 @@ export default function Assessments() {
 
   const closeExam = () => {
     setActiveExam(null);
-    if (timerRef.current) clearInterval(timerRef.current);
+    timerStartedRef.current = false;
   };
 
   // Flashcards navigation triggers inside dedicated full-screen page
@@ -896,8 +1002,10 @@ export default function Assessments() {
                   onClick={() => {
                     setExamSelections(new Array(activeExam.questions.length).fill(-1));
                     setTheoryAnswers(new Array(activeExam.questions.length).fill(""));
+                    setSelfGradingScore(new Array(activeExam.questions.length).fill(false));
                     setExamSubmitted(false);
                     setExamScore(0);
+                    setLastAttemptId(null);
                     if (format === "Test") {
                       startTimer(itemCount * 120);
                     }
@@ -936,7 +1044,7 @@ export default function Assessments() {
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 placeholder="E.g. CPU Scheduling in CSC 301, Vectors in MTH 201..." 
-                className="w-full bg-background border border-border rounded-xl px-4 py-3 text-xs font-bold focus:outline-none focus:border-primary/50 transition-colors text-foreground text-base md:text-xs"
+                className="w-full bg-background border border-border rounded-xl px-4 py-3 font-bold focus:outline-none focus:border-primary/50 transition-colors text-foreground text-base md:text-xs"
                 disabled={isGenerating}
                 required
               />
@@ -948,7 +1056,18 @@ export default function Assessments() {
                 <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Format Scope</label>
                 <select 
                   value={format}
-                  onChange={(e) => setFormat(e.target.value as any)}
+                  onChange={(e) => {
+                    const selectedFormat = e.target.value;
+                    if (
+                      selectedFormat === "Flashcards" ||
+                      selectedFormat === "Quiz" ||
+                      selectedFormat === "Test" ||
+                      selectedFormat === "Exam"
+                    ) {
+                      setFormat(selectedFormat);
+                      setItemCount(selectedFormat === "Test" ? 5 : selectedFormat === "Exam" ? 20 : 10);
+                    }
+                  }}
                   className="w-full bg-background border border-border rounded-xl px-4 py-3 text-xs font-bold focus:outline-none focus:border-primary/50 transition-colors text-foreground dark:bg-zinc-900"
                   disabled={isGenerating}
                 >
@@ -1013,6 +1132,13 @@ export default function Assessments() {
               </div>
             </div>
 
+            {generationError && (
+              <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 font-semibold text-xs rounded-2xl flex items-center gap-2">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span>{generationError}</span>
+              </div>
+            )}
+
             <div className="flex justify-end pt-2">
               <button 
                 type="submit" 
@@ -1031,7 +1157,7 @@ export default function Assessments() {
       )}
 
       {/* D. Live Recently Done History Log Tab */}
-      {!activeExam && !activeFlashcardDeck && (activeSubTab === "history" || (activeSubTab === "builder")) && (
+      {!activeExam && !activeFlashcardDeck && activeSubTab === "history" && (
         <div className="space-y-6">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-green-500/10 text-green-400 rounded-xl">
@@ -1049,7 +1175,7 @@ export default function Assessments() {
             </div>
           ) : user && user.quizAttempts && user.quizAttempts.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {user.quizAttempts.map((attempt: any, idx: number) => (
+              {user.quizAttempts.map((attempt, idx) => (
                 <div key={idx} className="glass p-5 rounded-3xl border border-border/80 flex items-center justify-between hover:border-primary/20 transition-all relative overflow-hidden group">
                   <div className="absolute top-0 right-0 w-16 h-16 bg-primary/5 rounded-bl-[50px] -z-10" />
                   

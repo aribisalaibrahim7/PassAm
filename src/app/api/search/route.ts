@@ -1,29 +1,33 @@
 import Exa from "exa-js";
 import { NextResponse } from "next/server";
+import { requireApiAuth } from "@/utils/api-auth";
 
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req);
+  if (!auth.authorized && auth.response) return auth.response;
+
   try {
     const { query, category } = await req.json();
 
-    if (!query) {
+    if (!query || typeof query !== "string" || !query.trim()) {
       return NextResponse.json({ error: "Query is required" }, { status: 400 });
     }
 
-
+    const cleanQuery = query.trim().slice(0, 200);
 
     // Determine the base search string based on category
-    let searchQuery = query;
+    let searchQuery = cleanQuery;
     let categoryFilters = {};
 
     switch (category) {
       case "Past Questions":
-        searchQuery = `${query} university past questions exam`;
+        searchQuery = `${cleanQuery} past questions exam practice`;
         break;
       case "Textbooks":
-        searchQuery = `${query} textbook pdf download`;
+        searchQuery = `${cleanQuery} textbook pdf download`;
         break;
       case "Video Tutorials":
-        searchQuery = `${query} tutorial explanation`;
+        searchQuery = `${cleanQuery} tutorial explanation`;
         categoryFilters = { includeDomains: ["youtube.com", "coursera.org", "khanacademy.org"] };
         break;
       case "Articles":
@@ -35,7 +39,7 @@ export async function POST(req: Request) {
     // Perform neural search using Exa
     const exaKey = process.env.EXA_API_KEY;
     if (!exaKey) {
-      return NextResponse.json({ error: "EXA_API_KEY environment variable is not defined" }, { status: 400 });
+      return NextResponse.json({ error: "EXA_API_KEY environment variable is not defined" }, { status: 503 });
     }
 
     const exa = new Exa(exaKey);

@@ -3,26 +3,23 @@
 import { useRef, useEffect, useState, useCallback } from "react";
 import { createClient } from "@/utils/supabase/client";
 import {
-  Mic, Send, Paperclip, Loader2, Square, FileText, Image, X, Check,
+  isSurveyProfile,
+  parseOfflineChatSessions,
+  readDemoSurveyStorage,
+  readOfflineChatSessions,
+  type OfflineChatMessage,
+  type OfflineChatSession,
+  type SurveyProfile,
+} from "@/utils/demo-storage";
+import {
+  Mic, Send, Paperclip, Loader2, Square, FileText, Image as ImageIcon, X, Check,
   BrainCircuit, Sparkles, StopCircle, Trash2, Plus, Menu,
-  Pencil, MessageSquare, ChevronRight,
+  Pencil, MessageSquare,
 } from "lucide-react";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
-interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  timestamp: number;
-}
-
-interface ChatSession {
-  id: string;
-  title: string;
-  messages: ChatMessage[];
-  createdAt: number;
-  updatedAt: number;
-}
+type ChatMessage = OfflineChatMessage;
+type ChatSession = OfflineChatSession;
 
 const MAX_SESSIONS = 20;
 const MAX_MSGS = 60;
@@ -45,7 +42,7 @@ const newSession = (): ChatSession => ({
 
 // ─── Component ───────────────────────────────────────────────────────────────
 export default function StudyHub() {
-  const [userProfile, setUserProfile] = useState<any>(null);
+  const [userProfile, setUserProfile] = useState<SurveyProfile | null>(null);
   const [isDemo, setIsDemo] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeId, setActiveId] = useState<string>("");
@@ -77,9 +74,10 @@ export default function StudyHub() {
 
   // File
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [attachedFile, setAttachedFile] = useState<{ name: string; type: string; size: string } | null>(null);
+  const [attachedFile, setAttachedFile] = useState<{ name: string; type: string; size: string; content: string } | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState(false);
+  const [chatNotice, setChatNotice] = useState<string | null>(null);
 
   // Voice
   const [isRecording, setIsRecording] = useState(false);
@@ -102,16 +100,7 @@ export default function StudyHub() {
       if (!isDemo) {
         const supabase = createClient();
         const { data: { user: authUser } } = await supabase.auth.getUser();
-        if (authUser) {
-          // Delete chats from database that were deleted in the UI
-          const activeIds = trimmed.map(s => s.id);
-          const { error: deleteErr } = await supabase
-            .from("chat_sessions")
-            .delete()
-            .eq("user_id", authUser.id)
-            .not("id", "in", `(${activeIds.join(",")})`);
-          if (deleteErr) console.error("Error pruning deleted chats:", deleteErr);
-
+        if (authUser && trimmed.length > 0) {
           // Upsert current active chats
           const rowsToUpsert = trimmed.map(s => ({
             id: s.id,
@@ -134,37 +123,40 @@ export default function StudyHub() {
   useEffect(() => {
     (async () => {
       try {
-        const raw = localStorage.getItem("passam_demo_survey");
-        if (raw) {
-          const p = JSON.parse(raw);
-          if (p.survey_profile) setUserProfile(p.survey_profile);
-        }
+        const requestedSessionId =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("session")
+            : null;
+
         const supabase = createClient();
         const { data: { user } } = await supabase.auth.getUser();
         let saved: ChatSession[] = [];
         if (user) {
           setIsDemo(false);
+          if (isSurveyProfile(user.user_metadata?.survey_profile)) {
+            setUserProfile(user.user_metadata.survey_profile);
+          }
           const { data: dbChats, error: dbErr } = await supabase
             .from("chat_sessions")
             .select("*")
             .order("created_at", { ascending: false });
           if (dbChats && !dbErr) {
-            saved = dbChats.map((c: any) => ({
-              id: c.id,
-              title: c.title,
-              messages: Array.isArray(c.messages) ? c.messages : [],
-              createdAt: c.created_at ? new Date(c.created_at).getTime() : Date.now(),
-              updatedAt: c.created_at ? new Date(c.created_at).getTime() : Date.now(),
-            }));
+            saved = parseOfflineChatSessions(dbChats);
           }
         } else {
           setIsDemo(true);
-          const lsRaw = localStorage.getItem(STORAGE_KEY);
-          if (lsRaw) saved = JSON.parse(lsRaw);
+          const demoSurvey = readDemoSurveyStorage();
+          if (isSurveyProfile(demoSurvey.surveyProfile)) {
+            setUserProfile(demoSurvey.surveyProfile);
+          }
+          saved = readOfflineChatSessions();
         }
         if (saved.length > 0) {
           setSessions(saved);
-          setActiveId(saved[0].id);
+          const matched = requestedSessionId
+            ? saved.find((s) => s.id === requestedSessionId)
+            : null;
+          setActiveId(matched ? matched.id : saved[0].id);
         } else {
           const first = newSession();
           setSessions([first]);
@@ -200,6 +192,22 @@ export default function StudyHub() {
     }
     setSessions(updated);
     if (activeId === id) setActiveId(updated[0].id);
+
+    if (isDemo === false) {
+      try {
+        const supabase = createClient();
+        const { data: { user: authUser } } = await supabase.auth.getUser();
+        if (authUser) {
+          await supabase
+            .from("chat_sessions")
+            .delete()
+            .eq("id", id)
+            .eq("user_id", authUser.id);
+        }
+      } catch (err) {
+        console.error("Failed to delete chat session:", err);
+      }
+    }
     persist(updated);
   };
 
@@ -216,14 +224,6 @@ export default function StudyHub() {
     persist(updated);
     setRenamingId(null);
   };
-
-  // ── Update sessions helper ────────────────────────────────────────────────
-  const updateSession = useCallback((id: string, updater: (s: ChatSession) => ChatSession) => {
-    setSessions(prev => {
-      const updated = prev.map(s => s.id === id ? updater(s) : s);
-      return updated;
-    });
-  }, []);
 
   // ── Streaming chat ────────────────────────────────────────────────────────
   const sendChat = useCallback(async (userContent: string) => {
@@ -286,8 +286,28 @@ export default function StudyHub() {
         return updated;
       });
 
-    } catch (e: any) {
-      if (e.name === "AbortError") return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "AbortError") {
+        // Save user message and any partial response generated before stopping
+        setSessions(prev => {
+          const updated = prev.map(s =>
+            s.id === activeId
+              ? {
+                  ...s,
+                  messages: s.messages.map(m =>
+                    m.id === asstId
+                      ? { ...m, content: finalContent || "⏹️ Generation stopped." }
+                      : m
+                  ),
+                  updatedAt: Date.now(),
+                }
+              : s
+          );
+          persist(updated);
+          return updated;
+        });
+        return;
+      }
       setSessions(prev => prev.map(s =>
         s.id === activeId
           ? { ...s, messages: s.messages.map(m => m.id === asstId ? { ...m, content: "⚠️ Error. Please retry." } : m) }
@@ -307,7 +327,9 @@ export default function StudyHub() {
     const text = input.trim();
     if (!text && !attachedFile) return;
     let content = text;
-    if (attachedFile) content = `[Attached: ${attachedFile.name}]\n\n${text || "Analyse this document."}`;
+    if (attachedFile) {
+      content = `[Attached File: ${attachedFile.name} (${attachedFile.size})]\n\n${attachedFile.content}\n\n${text || "Summarise and explain the key concepts in this note."}`;
+    }
     setInput("");
     removeAttachment();
     sendChat(content);
@@ -318,42 +340,86 @@ export default function StudyHub() {
   };
 
   // ── File ──────────────────────────────────────────────────────────────────
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setChatNotice(null);
+
+    const isTextReadable =
+      file.type.startsWith("text/") ||
+      /\.(txt|md|csv|json|log)$/i.test(file.name);
+
+    if (!isTextReadable) {
+      setChatNotice("Only plain-text notes (.txt, .md, .csv, .json) can be read directly in Study Hub. Copy and paste text from PDFs/DOCX for best results.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     setIsUploading(true);
-    setTimeout(() => {
-      setAttachedFile({ name: file.name, type: file.type, size: `${(file.size / 1048576).toFixed(2)} MB` });
-      setIsUploading(false);
+    try {
+      const rawText = await file.text();
+      if (!rawText.trim()) {
+        setChatNotice("The selected file is empty.");
+        return;
+      }
+      const trimmedText = rawText.slice(0, 16_000);
+      setAttachedFile({
+        name: file.name,
+        type: file.type || "text/plain",
+        size: `${(file.size / 1024).toFixed(1)} KB`,
+        content: trimmedText,
+      });
       setUploadSuccess(true);
       setTimeout(() => setUploadSuccess(false), 2000);
-    }, 900);
+    } catch {
+      setChatNotice("Could not read file contents.");
+    } finally {
+      setIsUploading(false);
+    }
   };
   const removeAttachment = () => { setAttachedFile(null); if (fileInputRef.current) fileInputRef.current.value = ""; };
 
   // ── Voice ─────────────────────────────────────────────────────────────────
   const startRecording = async () => {
+    setChatNotice(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
+      const preferredMime = ["audio/webm", "audio/mp4", "audio/ogg"].find((m) =>
+        typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)
+      );
+      const rec = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = rec;
       chunksRef.current = [];
       rec.ondataavailable = e => { if (e.data.size > 0) chunksRef.current.push(e.data); };
       rec.onstop = async () => {
         setIsTranscribing(true);
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const mimeType = rec.mimeType || preferredMime || "audio/webm";
+        const ext = mimeType.includes("mp4") ? "mp4" : mimeType.includes("ogg") ? "ogg" : "webm";
+        const blob = new Blob(chunksRef.current, { type: mimeType });
         const fd = new FormData();
-        fd.append("file", blob, "recording.webm");
+        fd.append("file", blob, `recording.${ext}`);
         try {
           const res = await fetch("/api/transcribe", { method: "POST", body: fd });
           const d = await res.json();
+          if (!res.ok) {
+            throw new Error(d.error || "Transcription failed");
+          }
           if (d.transcript) setInput(p => p ? `${p} ${d.transcript}` : d.transcript);
-        } finally { setIsTranscribing(false); }
-        stream.getTracks().forEach(t => t.stop());
+        } catch (err) {
+          console.error("Transcription error:", err);
+          setChatNotice("Could not transcribe voice note. Please try again or type your question.");
+        } finally {
+          setIsTranscribing(false);
+          stream.getTracks().forEach(t => t.stop());
+        }
       };
       rec.start();
       setIsRecording(true);
-    } catch { alert("Microphone access denied."); }
+    } catch {
+      setChatNotice("Microphone access denied or unavailable.");
+    }
   };
   const stopRecording = () => { mediaRecorderRef.current?.stop(); setIsRecording(false); };
 
@@ -563,7 +629,7 @@ export default function StudyHub() {
           <div className="mb-2 p-3 glass rounded-2xl border border-primary/30 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2">
               <div className="p-1.5 bg-primary/10 text-primary rounded-lg">
-                {attachedFile.type.startsWith("image/") ? <Image size={15} /> : <FileText size={15} />}
+                {attachedFile.type.startsWith("image/") ? <ImageIcon size={15} aria-hidden="true" /> : <FileText size={15} />}
               </div>
               <div>
                 <p className="text-xs font-black truncate max-w-[200px]">{attachedFile.name}</p>
@@ -574,11 +640,21 @@ export default function StudyHub() {
           </div>
         )}
 
+        {/* Notice banner */}
+        {chatNotice && (
+          <div className="mb-2 px-4 py-2.5 glass rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs font-semibold flex items-center justify-between gap-2 shrink-0">
+            <span>{chatNotice}</span>
+            <button type="button" onClick={() => setChatNotice(null)} className="p-0.5 hover:text-white cursor-pointer">
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {/* Input bar */}
         <div className="shrink-0">
           <form onSubmit={handleSubmit} className="flex items-end gap-2 bg-card border border-border p-2 rounded-3xl shadow-sm focus-within:border-primary/50 transition-colors">
             <input type="file" ref={fileInputRef} onChange={handleFileChange}
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.txt,.ppt,.pptx" className="hidden" />
+              accept=".txt,.md,.csv,.json,.log,text/*" className="hidden" />
             <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}
               className="p-2.5 text-muted-foreground hover:text-foreground rounded-full hover:bg-foreground/5 cursor-pointer shrink-0 transition-colors">
               {isUploading ? <Loader2 size={18} className="animate-spin text-primary" />
@@ -619,7 +695,7 @@ export default function StudyHub() {
             )}
           </form>
           <p className="text-center mt-1.5 text-[10px] text-muted-foreground">
-            PDF · PNG · JPG · DOCX · TXT · Voice · History auto-saved {isDemo === false ? "to account" : "locally"}
+            TXT · MD · CSV · JSON · Voice · History auto-saved {isDemo === false ? "to account" : "locally"}
           </p>
         </div>
       </div>

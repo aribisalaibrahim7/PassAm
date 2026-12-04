@@ -7,7 +7,7 @@
  *
  * What lives in cookies (identity only — tiny by design):
  *   passam_demo_session  →  "true"  (~4 bytes)
- *   passam_demo_profile  →  {name, university, targetGpa, currentGpa, gpaScale}  (~150 bytes)
+ *   passam_demo_profile  →  identity, study track, and academic targets  (~200 bytes)
  *   passam_demo_survey   →  "1" (flag only — full profile stays in localStorage)  (~1 byte)
  *
  * Everything else (studyStreak, cardsMastered, arrays) lives in localStorage only.
@@ -104,14 +104,20 @@ export function getPassamCookieTotalBytes(): number {
  */
 export function buildCookieProfile(profile: {
   name?: string;
+  track?: "university" | "exam_prep";
   university?: string;
+  classLevel?: string;
+  targetExam?: string;
   targetGpa?: string;
   currentGpa?: string;
   gpaScale?: string;
 }) {
   return {
     n: profile.name        ?? "",   // abbreviated keys to save bytes
+    t: profile.track       ?? "university",
     u: profile.university  ?? "",
+    cl: profile.classLevel ?? "",
+    te: profile.targetExam ?? "",
     tg: profile.targetGpa  ?? "0.00",
     cg: profile.currentGpa ?? "0.00",
     gs: profile.gpaScale   ?? "5.0",
@@ -124,14 +130,20 @@ export function buildCookieProfile(profile: {
  */
 export function readCookieProfile(): {
   name: string;
+  track: "university" | "exam_prep";
   university: string;
+  classLevel: string;
+  targetExam: string;
   targetGpa: string;
   currentGpa: string;
   gpaScale: string;
 } {
   const defaults = {
     name: "Demo Student",
+    track: "university" as const,
     university: "",
+    classLevel: "",
+    targetExam: "",
     targetGpa: "0.00",
     currentGpa: "0.00",
     gpaScale: "5.0",
@@ -147,7 +159,10 @@ export function readCookieProfile(): {
     const p = JSON.parse(raw);
     return {
       name:       p.n  || p.name       || defaults.name,
+      track:      p.t === "exam_prep" || p.track === "exam_prep" ? "exam_prep" : "university",
       university: p.u  || p.university  || defaults.university,
+      classLevel: p.cl || p.classLevel || defaults.classLevel,
+      targetExam: p.te || p.targetExam || defaults.targetExam,
       targetGpa:  p.tg || p.targetGpa   || defaults.targetGpa,
       currentGpa: p.cg || p.currentGpa  || defaults.currentGpa,
       gpaScale:   p.gs || p.gpaScale    || defaults.gpaScale,

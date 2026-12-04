@@ -1,16 +1,35 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X } from "lucide-react";
+import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { readCookieProfile } from "@/utils/cookies";
+import {
+  getOnlineStatusServerSnapshot,
+  getOnlineStatusSnapshot,
+  getSidebarStateServerSnapshot,
+  getSidebarStateSnapshot,
+  setSidebarState,
+  subscribeToOnlineStatus,
+  subscribeToSidebarState,
+} from "@/utils/browser-state";
 
 export function Navigation() {
   const pathname = usePathname();
-  const [userState, setUserState] = useState<{ name: string; email: string; isDemo: boolean } | null>(null);
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [userState, setUserState] = useState<{ name: string; email: string; isDemo: boolean; isAdmin?: boolean } | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const isCollapsed = useSyncExternalStore(
+    subscribeToSidebarState,
+    getSidebarStateSnapshot,
+    getSidebarStateServerSnapshot
+  );
+  const isOnline = useSyncExternalStore(
+    subscribeToOnlineStatus,
+    getOnlineStatusSnapshot,
+    getOnlineStatusServerSnapshot
+  );
 
   const supabase = createClient();
 
@@ -20,10 +39,21 @@ export function Navigation() {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (user) {
+          let isAdmin = false;
+          try {
+            const res = await fetch("/api/v1/auth/session", { cache: "no-store" });
+            if (res.ok) {
+              const sessionData = await res.json();
+              isAdmin = sessionData?.role === "admin";
+            }
+          } catch {
+            // Offline or unavailable
+          }
           setUserState({
             name: user.user_metadata?.name || user.email?.split("@")[0] || "Student",
-            email: user.email || "student@university.edu.ng",
+            email: user.email || "student@passam.app",
             isDemo: false,
+            isAdmin,
           });
           return;
         }
@@ -32,11 +62,12 @@ export function Navigation() {
       }
 
       // 2. Check Demo Cookie
-      const isDemo = document.cookie.includes("passam_demo_session=true");
+      const isDemo = document.cookie.split(";").some((c) => c.trim() === "passam_demo_session=true");
       if (isDemo) {
+        const cp = readCookieProfile();
         setUserState({
-          name: "Adebayo Collins",
-          email: "demo.student@unilag.edu.ng",
+          name: cp.name || "Demo Student",
+          email: "student@passam.app",
           isDemo: true,
         });
       } else {
@@ -44,55 +75,48 @@ export function Navigation() {
       }
     }
 
-    setTimeout(() => {
-      checkUser();
-    }, 0);
-    
+    checkUser();
+
+    const handleProfileUpdate = () => checkUser();
+    window.addEventListener("passam-profile-updated", handleProfileUpdate);
+
     // Subscribe to auth state updates
     const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
-      setTimeout(() => {
-        checkUser();
-      }, 0);
+      checkUser();
     });
 
     return () => {
       subscription.unsubscribe();
+      window.removeEventListener("passam-profile-updated", handleProfileUpdate);
     };
   }, [supabase.auth]);
 
   useEffect(() => {
-    const collapsed = localStorage.getItem("passam_sidebar_collapsed") === "true";
-    setIsCollapsed(collapsed);
-    if (collapsed) {
-      document.documentElement.classList.add("sidebar-collapsed");
-    } else {
-      document.documentElement.classList.remove("sidebar-collapsed");
-    }
-  }, []);
+    document.documentElement.classList.toggle("sidebar-collapsed", isCollapsed);
+  }, [isCollapsed]);
 
   const toggleSidebar = () => {
     const nextState = !isCollapsed;
-    setIsCollapsed(nextState);
-    localStorage.setItem("passam_sidebar_collapsed", String(nextState));
-    if (nextState) {
-      document.documentElement.classList.add("sidebar-collapsed");
-    } else {
-      document.documentElement.classList.remove("sidebar-collapsed");
-    }
-    // Dispatch custom event to notify content-wrapper layout dynamically
-    window.dispatchEvent(new CustomEvent("sidebar-toggle", { detail: nextState }));
+    setSidebarState(nextState);
   };
 
   const navItems = [
-    { name: "Dashboard", href: "/dashboard", icon: Home },
-    { name: "Study Hub", href: "/study", icon: MessageSquare },
-    { name: "Assessments", href: "/assessments", icon: BrainCircuit },
-    { name: "Library", href: "/resources", icon: Library },
-    { name: "Profile", href: "/profile", icon: User },
+    { name: "Dashboard", href: "/dashboard", icon: Home, mobile: true },
+    { name: "Study Hub", href: "/study", icon: MessageSquare, mobile: true },
+    { name: "Assessments", href: "/assessments", icon: BrainCircuit, mobile: true },
+    { name: "Offline Quizzes", href: "/quizzes", icon: HardDrive, mobile: false },
+    { name: "Study Plan", href: "/study-plan", icon: Calendar, mobile: false },
+    { name: "Analytics", href: "/analytics", icon: BarChart3, mobile: false },
+    { name: "Saved Notes", href: "/library", icon: BookOpen, mobile: false },
+    { name: "Search", href: "/resources", icon: Library, mobile: true },
+    { name: "Profile", href: "/profile", icon: User, mobile: true },
+    ...(userState?.isAdmin
+      ? [{ name: "Admin Studio", href: "/admin", icon: Shield, mobile: false }]
+      : []),
   ];
 
-  // Don't show full navigation sidebar/bottom nav on root/landing page and login page
-  const isAuthPage = pathname === "/" || pathname === "/login";
+  // Don't show full navigation sidebar/bottom nav on root/landing page, login, or offline fallback
+  const isAuthPage = pathname === "/" || pathname === "/login" || pathname === "/offline";
   if (isAuthPage) return null;
 
   const initials = userState
@@ -194,10 +218,12 @@ export function Navigation() {
               )}
               
               <div className="pt-4 border-t border-border/30 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Offline Engine</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Connection</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-bold text-green-500">Ready</span>
-                  <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" style={{ boxShadow: '0 0 8px rgba(34, 197, 94, 0.4)' }}></div>
+                  <span className={`text-[10px] font-bold ${isOnline ? "text-green-500" : "text-amber-400"}`}>
+                    {isOnline ? "Online" : "Offline"}
+                  </span>
+                  <div className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 8px rgba(34, 197, 94, 0.4)' : 'none' }}></div>
                 </div>
               </div>
             </div>
@@ -294,15 +320,17 @@ export function Navigation() {
         {/* System Health Offline status */}
         <div className={`border-t border-border/30 transition-all duration-300 ${isCollapsed ? "p-4 flex justify-center" : "p-6"}`}>
           {isCollapsed ? (
-            <div className="relative group cursor-pointer" title="Offline Engine Ready">
-              <div className="w-3.5 h-3.5 rounded-full bg-green-500 animate-pulse" style={{ boxShadow: '0 0 10px rgba(34, 197, 94, 0.6)' }}></div>
+            <div className="relative group cursor-pointer" title={isOnline ? "Online & Ready" : "Offline Mode"}>
+              <div className={`w-3.5 h-3.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 10px rgba(34, 197, 94, 0.6)' : 'none' }}></div>
             </div>
           ) : (
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Offline Engine</span>
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Connection</span>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold text-green-500">Ready</span>
-                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" style={{ boxShadow: '0 0 10px rgba(34, 197, 94, 0.4)' }}></div>
+                <span className={`text-[10px] font-bold ${isOnline ? "text-green-500" : "text-amber-400"}`}>
+                  {isOnline ? "Online" : "Offline"}
+                </span>
+                <div className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 10px rgba(34, 197, 94, 0.4)' : 'none' }}></div>
               </div>
             </div>
           )}
@@ -312,7 +340,7 @@ export function Navigation() {
       {/* Mobile Bottom Navigation (Preserved and fully supported) */}
       <nav className="md:hidden fixed bottom-0 left-0 w-full glass border-t border-border/30 z-30 pb-safe">
         <div className="flex justify-around items-center h-16 px-2">
-          {navItems.map((item) => {
+          {navItems.filter((item) => item.mobile).map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
             const Icon = item.icon;
             

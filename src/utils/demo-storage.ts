@@ -1,0 +1,309 @@
+/**
+ * Centralized localStorage helpers for Demo mode and offline caches.
+ * Prevents different pages from overwriting each other's fields in
+ * `passam_demo_profile` or `passam_demo_arrays`.
+ */
+
+export interface DemoProfileStorage {
+  name?: string;
+  track?: "university" | "exam_prep";
+  university?: string;
+  classLevel?: string;
+  targetExam?: string;
+  targetGpa?: string;
+  currentGpa?: string;
+  gpaScale?: string;
+  studyStreak?: number;
+  lastStudyDate?: string;
+  cardsMastered?: number;
+  academicGoals?: {
+    courseLoad: number;
+    studyHours: number;
+    focusArea: string;
+  };
+}
+
+export interface DemoArraysStorage {
+  upcomingEvents?: Array<{
+    id: string;
+    title: string;
+    type: "Test" | "Exam" | "Reading Session";
+    time: string;
+    duration: number;
+  }>;
+  recentSessions?: Array<{
+    id: string;
+    course: string;
+    title: string;
+    detail: string;
+    time: string;
+    created_at?: string;
+  }>;
+  quizAttempts?: Array<{
+    id?: string;
+    course?: string;
+    title: string;
+    type: string;
+    score: number;
+    total: number;
+    percentage: number;
+    grade: string;
+    date: string;
+    time?: string;
+  }>;
+}
+
+export interface SurveyProfile {
+  archetype: string;
+  strength: string;
+  weakness: string;
+  strategy: string;
+}
+
+export interface OfflineChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: number;
+}
+
+export interface OfflineChatSession {
+  id: string;
+  title: string;
+  messages: OfflineChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+  created_at?: string;
+}
+
+export interface SavedResource {
+  id: string;
+  url: string;
+  title: string;
+  text: string;
+  author?: string;
+  savedAt: number;
+}
+
+export interface NetworkPrefs {
+  aggressiveTextCaching: boolean;
+  audioCompression: boolean;
+}
+
+const KEYS = {
+  demoProfile: "passam_demo_profile",
+  demoArrays: "passam_demo_arrays",
+  demoSurvey: "passam_demo_survey",
+  chatSessions: "passam_chat_sessions",
+  savedResources: "passam_saved_resources",
+  networkPrefs: "passam_network_prefs",
+} as const;
+
+function safeReadJson<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWriteJson(key: string, value: unknown): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.error(`Failed to write ${key} to localStorage:`, err);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isSurveyProfile(value: unknown): value is SurveyProfile {
+  return (
+    isRecord(value) &&
+    typeof value.archetype === "string" &&
+    typeof value.strength === "string" &&
+    typeof value.weakness === "string" &&
+    typeof value.strategy === "string"
+  );
+}
+
+export function parseOfflineChatSessions(value: unknown): OfflineChatSession[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((session): OfflineChatSession[] => {
+    if (!isRecord(session) || typeof session.id !== "string" || typeof session.title !== "string") {
+      return [];
+    }
+
+    const messages = Array.isArray(session.messages)
+      ? session.messages.flatMap((message): OfflineChatMessage[] => {
+          if (
+            !isRecord(message) ||
+            typeof message.id !== "string" ||
+            (message.role !== "user" && message.role !== "assistant") ||
+            typeof message.content !== "string"
+          ) {
+            return [];
+          }
+
+          return [{
+            id: message.id,
+            role: message.role,
+            content: message.content,
+            timestamp:
+              typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
+                ? message.timestamp
+                : Date.now(),
+          }];
+        })
+      : [];
+    const createdAt =
+      typeof session.createdAt === "number" && Number.isFinite(session.createdAt)
+        ? session.createdAt
+        : typeof session.created_at === "string"
+          ? Date.parse(session.created_at)
+          : Date.now();
+    const validCreatedAt = Number.isFinite(createdAt) ? createdAt : Date.now();
+    const updatedAt =
+      typeof session.updatedAt === "number" && Number.isFinite(session.updatedAt)
+        ? session.updatedAt
+        : validCreatedAt;
+
+    return [{
+      id: session.id,
+      title: session.title,
+      messages,
+      createdAt: validCreatedAt,
+      updatedAt,
+      ...(typeof session.created_at === "string" ? { created_at: session.created_at } : {}),
+    }];
+  });
+}
+
+export function readOfflineChatSessions(): OfflineChatSession[] {
+  return parseOfflineChatSessions(safeReadJson<unknown>(KEYS.chatSessions, null));
+}
+
+export function readDemoProfileStorage(): DemoProfileStorage {
+  return safeReadJson<DemoProfileStorage>(KEYS.demoProfile, {});
+}
+
+export function mergeDemoProfileStorage(
+  patch: Partial<DemoProfileStorage>
+): DemoProfileStorage {
+  const current = readDemoProfileStorage();
+  const next = { ...current, ...patch };
+  safeWriteJson(KEYS.demoProfile, next);
+  return next;
+}
+
+export function readDemoArraysStorage(): DemoArraysStorage {
+  return safeReadJson<DemoArraysStorage>(KEYS.demoArrays, {});
+}
+
+export function mergeDemoArraysStorage(
+  patch: Partial<DemoArraysStorage>
+): DemoArraysStorage {
+  const current = readDemoArraysStorage();
+  const next = { ...current, ...patch };
+  safeWriteJson(KEYS.demoArrays, next);
+  return next;
+}
+
+export function readDemoSurveyStorage(): {
+  hasTakenSurvey: boolean;
+  surveyProfile: SurveyProfile | null;
+} {
+  const parsed = safeReadJson<{
+    has_taken_survey?: boolean;
+    survey_profile?: SurveyProfile | null;
+  }>(KEYS.demoSurvey, {});
+  return {
+    hasTakenSurvey: !!parsed.has_taken_survey,
+    surveyProfile: parsed.survey_profile ?? null,
+  };
+}
+
+export function readSavedResources(): SavedResource[] {
+  const list = safeReadJson<SavedResource[]>(KEYS.savedResources, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveOfflineResource(
+  resource: Omit<SavedResource, "savedAt"> & { savedAt?: number }
+): SavedResource[] {
+  const current = readSavedResources();
+  if (current.some((item) => item.url === resource.url)) {
+    return current;
+  }
+  const savedResource: SavedResource = {
+    ...resource,
+    savedAt: resource.savedAt ?? Date.now(),
+  };
+  const next = [savedResource, ...current].slice(0, 50);
+  safeWriteJson(KEYS.savedResources, next);
+  return next;
+}
+
+export function removeOfflineResource(url: string): SavedResource[] {
+  const next = readSavedResources().filter((item) => item.url !== url);
+  safeWriteJson(KEYS.savedResources, next);
+  return next;
+}
+
+export function readNetworkPrefs(): NetworkPrefs {
+  return safeReadJson<NetworkPrefs>(KEYS.networkPrefs, {
+    aggressiveTextCaching: true,
+    audioCompression: true,
+  });
+}
+
+export function writeNetworkPrefs(prefs: NetworkPrefs): void {
+  safeWriteJson(KEYS.networkPrefs, prefs);
+}
+
+export function getOfflineCacheStats(): {
+  chatCount: number;
+  resourceCount: number;
+  totalBytes: number;
+} {
+  if (typeof window === "undefined") {
+    return { chatCount: 0, resourceCount: 0, totalBytes: 0 };
+  }
+  const chats = safeReadJson<unknown[]>(KEYS.chatSessions, []);
+  const resources = readSavedResources();
+  const encoder = new TextEncoder();
+  let totalBytes = 0;
+
+  Object.values(KEYS).forEach((key) => {
+    try {
+      const val = localStorage.getItem(key);
+      if (val) totalBytes += encoder.encode(val).length;
+    } catch {
+      /* ignore */
+    }
+  });
+
+  return {
+    chatCount: Array.isArray(chats) ? chats.length : 0,
+    resourceCount: resources.length,
+    totalBytes,
+  };
+}
+
+export function purgeOfflineCaches(): void {
+  if (typeof window === "undefined") return;
+  [KEYS.chatSessions, KEYS.savedResources, KEYS.demoArrays].forEach((key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  });
+}

@@ -43,6 +43,8 @@ export default function SessionResetPage() {
       try { localStorage.removeItem(key); } catch { /* ignore */ }
     });
 
+    // This route performs its reset on mount, so update the completion view after clearing browser storage.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setCleared(deletedNames);
     setStep("done");
 

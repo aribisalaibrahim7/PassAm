@@ -1,24 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
+import {
+  getSidebarStateServerSnapshot,
+  getSidebarStateSnapshot,
+  subscribeToSidebarState,
+} from "@/utils/browser-state";
 
 export function ContentWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [isCollapsed, setIsCollapsed] = useState(false);
-
-  useEffect(() => {
-    // Read initial collapse state on mount
-    setIsCollapsed(localStorage.getItem("passam_sidebar_collapsed") === "true");
-
-    const handleToggle = (e: Event) => {
-      const customEvent = e as CustomEvent<boolean>;
-      setIsCollapsed(customEvent.detail);
-    };
-
-    window.addEventListener("sidebar-toggle", handleToggle);
-    return () => window.removeEventListener("sidebar-toggle", handleToggle);
-  }, []);
+  const isCollapsed = useSyncExternalStore(
+    subscribeToSidebarState,
+    getSidebarStateSnapshot,
+    getSidebarStateServerSnapshot
+  );
 
   // Don't apply structural margins/paddings on landing, login, and survey pages
   const isAuthPage = pathname === "/" || pathname === "/login" || pathname === "/survey";

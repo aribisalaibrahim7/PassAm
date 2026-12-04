@@ -4,7 +4,7 @@ import { Navigation } from "@/components/navigation";
 
 export const metadata: Metadata = {
   title: "PassAm | AI Tutor for Nigeria",
-  description: "Your personalized, low-bandwidth AI tutor for Nigerian universities.",
+  description: "An offline-ready AI study companion for Nigerian secondary school and university students.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
@@ -20,11 +20,10 @@ export const viewport: Viewport = {
   themeColor: "#0f172a",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 import { ContentWrapper } from "@/components/content-wrapper";
+import { OfflineSyncProvider } from "@/components/offline-sync-provider";
 
 export default function RootLayout({
   children,
@@ -45,6 +44,7 @@ export default function RootLayout({
         </div>
 
         <Navigation />
+        <OfflineSyncProvider />
         {/* Main Content Area - padded to account for mobile bottom nav and desktop sidebar */}
         <ContentWrapper>
           {children}

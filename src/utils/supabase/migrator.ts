@@ -1,4 +1,21 @@
-import { SupabaseClient, User } from "@supabase/supabase-js";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringValue(value: unknown, fallback: string): string {
+  return typeof value === "string" && value ? value : fallback;
+}
+
+function isoDate(value: unknown): string {
+  if (typeof value !== "string" && typeof value !== "number") {
+    return new Date().toISOString();
+  }
+
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
 
 export async function migrateLegacyMetadata(user: User, supabase: SupabaseClient) {
   const meta = user.user_metadata;
@@ -22,15 +39,27 @@ export async function migrateLegacyMetadata(user: User, supabase: SupabaseClient
   try {
     // 1. Migrate Quiz Attempts
     if (Array.isArray(legacyQuizAttempts) && legacyQuizAttempts.length > 0) {
-      const attemptsToInsert = legacyQuizAttempts.map((item: any) => ({
-        user_id: user.id,
-        course: item.course || "General",
-        title: item.title || "Quiz",
-        grade: item.grade || "N/A",
-        score: typeof item.score === "number" ? item.score : 0,
-        total: typeof item.total === "number" ? item.total : 0,
-        time: item.time ? new Date(item.time).toISOString() : new Date().toISOString(),
-      }));
+      const attemptsToInsert = legacyQuizAttempts.filter(isRecord).map((item) => {
+        const score = typeof item.score === "number" ? item.score : 0;
+        const total = typeof item.total === "number" ? item.total : 0;
+        const percentage =
+          typeof item.percentage === "number"
+            ? item.percentage
+            : total > 0
+              ? Math.round((score / total) * 100)
+              : 0;
+        return {
+          user_id: user.id,
+          course: stringValue(item.course, "General"),
+          title: stringValue(item.title, "Quiz"),
+          type: stringValue(item.type, "Quiz"),
+          grade: stringValue(item.grade, "N/A"),
+          score,
+          total,
+          percentage,
+          time: isoDate(item.time),
+        };
+      });
 
       const { error } = await supabase.from("quiz_attempts").insert(attemptsToInsert);
       if (error) console.error("Error migrating quiz attempts:", error);
@@ -38,13 +67,13 @@ export async function migrateLegacyMetadata(user: User, supabase: SupabaseClient
 
     // 2. Migrate Recent Sessions
     if (Array.isArray(legacyRecentSessions) && legacyRecentSessions.length > 0) {
-      const sessionsToInsert = legacyRecentSessions.map((item: any) => ({
-        id: item.id || `session-${Date.now()}-${Math.random()}`,
+      const sessionsToInsert = legacyRecentSessions.filter(isRecord).map((item) => ({
+        id: stringValue(item.id, `session-${Date.now()}-${Math.random()}`),
         user_id: user.id,
-        course: item.course || "General",
-        title: item.title || "Study Session",
-        detail: item.detail || "",
-        time: item.time || "Just now",
+        course: stringValue(item.course, "General"),
+        title: stringValue(item.title, "Study Session"),
+        detail: stringValue(item.detail, ""),
+        time: stringValue(item.time, "Just now"),
       }));
 
       const { error } = await supabase.from("recent_sessions").insert(sessionsToInsert);
@@ -53,12 +82,12 @@ export async function migrateLegacyMetadata(user: User, supabase: SupabaseClient
 
     // 3. Migrate Upcoming Events
     if (Array.isArray(legacyUpcomingEvents) && legacyUpcomingEvents.length > 0) {
-      const eventsToInsert = legacyUpcomingEvents.map((item: any) => ({
-        id: item.id || `event-${Date.now()}-${Math.random()}`,
+      const eventsToInsert = legacyUpcomingEvents.filter(isRecord).map((item) => ({
+        id: stringValue(item.id, `event-${Date.now()}-${Math.random()}`),
         user_id: user.id,
-        title: item.title || "Event",
-        type: item.type || "Reading Session",
-        time: item.time ? new Date(item.time).toISOString() : new Date().toISOString(),
+        title: stringValue(item.title, "Event"),
+        type: stringValue(item.type, "Reading Session"),
+        time: isoDate(item.time),
         duration: typeof item.duration === "number" ? item.duration : 60,
       }));
 
@@ -68,10 +97,10 @@ export async function migrateLegacyMetadata(user: User, supabase: SupabaseClient
 
     // 4. Migrate Chat Sessions
     if (Array.isArray(legacyChatSessions) && legacyChatSessions.length > 0) {
-      const chatsToInsert = legacyChatSessions.map((item: any) => ({
-        id: item.id || `chat-${Date.now()}-${Math.random()}`,
+      const chatsToInsert = legacyChatSessions.filter(isRecord).map((item) => ({
+        id: stringValue(item.id, `chat-${Date.now()}-${Math.random()}`),
         user_id: user.id,
-        title: item.title || "Chat History",
+        title: stringValue(item.title, "Chat History"),
         messages: Array.isArray(item.messages) ? item.messages : [],
       }));
 

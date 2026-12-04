@@ -13,9 +13,11 @@ create table public.quiz_attempts (
     user_id uuid references auth.users(id) on delete cascade not null,
     course text not null,
     title text not null,
+    type text not null default 'Quiz',
     grade text not null,
     score integer not null,
     total integer not null,
+    percentage integer not null default 0,
     time timestamp with time zone default timezone('utc'::text, now()) not null,
     created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );

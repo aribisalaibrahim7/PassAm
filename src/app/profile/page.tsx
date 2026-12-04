@@ -13,11 +13,13 @@ export default async function Profile() {
   const handleSignOut = async () => {
     "use server";
     
-    // 1. Clear Demo session cookie
+    // 1. Clear all Demo session cookies
     const cookieStore = await cookies();
-    cookieStore.set("passam_demo_session", "", {
-      path: "/",
-      maxAge: -1, // Expire instantly
+    ["passam_demo_session", "passam_demo_profile", "passam_demo_survey"].forEach((name) => {
+      cookieStore.set(name, "", {
+        path: "/",
+        maxAge: -1, // Expire instantly
+      });
     });
 
     // 2. Sign out of Supabase
@@ -34,7 +36,7 @@ export default async function Profile() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight">Profile & Settings</h1>
-          <p className="text-muted-foreground text-sm font-medium mt-1">Manage your university details, academic target, and offline cache.</p>
+          <p className="text-muted-foreground text-sm font-medium mt-1">Manage your school or institution details, learning goals, and offline cache.</p>
         </div>
       </div>
 

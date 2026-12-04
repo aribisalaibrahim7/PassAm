@@ -1,59 +1,45 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/utils/supabase/client";
+import { useRouter } from "next/navigation";
 import { setPassamCookie, buildCookieProfile } from "@/utils/cookies";
+import { EXAM_PREP_TARGETS, SECONDARY_CLASS_LEVELS } from "@/utils/constants";
+import type { UserTrack } from "@/types/database";
+import { mergeDemoProfileStorage } from "@/utils/demo-storage";
 import { Bookmark, Sparkles, Check, Edit2, X } from "lucide-react";
 
 interface ProfileEditorProps {
   initialName: string;
   initialEmail: string;
+  initialTrack: UserTrack;
   initialUniversity: string;
+  initialClassLevel: string;
+  initialTargetExam: string;
   initialTargetGpa: string;
   initialCurrentGpa: string;
   initialGpaScale: string;
   isDemo: boolean;
 }
 
-const NIGERIAN_UNIVERSITIES = [
-  "University of Lagos (UNILAG)",
-  "University of Ibadan (UI)",
-  "Obafemi Awolowo University (OAU)",
-  "University of Nigeria, Nsukka (UNN)",
-  "Ahmadu Bello University (ABU)",
-  "University of Benin (UNIBEN)",
-  "University of Ilorin (UNILORIN)",
-  "Lagos State University (LASU)",
-  "Federal University of Technology, Akure (FUTA)",
-  "Federal University of Technology, Minna (FUTMINNA)",
-  "Federal University of Technology, Owerri (FUTO)",
-  "University of Port Harcourt (UNIPORT)",
-  "Covenant University",
-  "Babcock University",
-  "Yaba College of Technology (YABATECH)",
-  "Lagos State University of Science and Technology (LASUSTECH)",
-  "University of Abuja (UNIABUJA)",
-  "Bayero University Kano (BUK)",
-  "Nnamdi Azikiwe University (UNIZIK)",
-  "Ladoke Akintola University of Technology (LAUTECH)",
-  "Kwara State University (KWASU)",
-  "Afe Babalola University (ABUAD)",
-  "Pan-Atlantic University",
-  "Other Institution"
-];
-
 export function ProfileEditor({
   initialName,
   initialEmail,
+  initialTrack,
   initialUniversity,
+  initialClassLevel,
+  initialTargetExam,
   initialTargetGpa,
   initialCurrentGpa,
   initialGpaScale,
   isDemo,
 }: ProfileEditorProps) {
+  const router = useRouter();
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(initialName);
+  const [track, setTrack] = useState<UserTrack>(initialTrack);
   const [university, setUniversity] = useState(initialUniversity);
+  const [classLevel, setClassLevel] = useState(initialClassLevel);
+  const [targetExam, setTargetExam] = useState(initialTargetExam);
   const [targetGpa, setTargetGpa] = useState(initialTargetGpa);
   const [currentGpa, setCurrentGpa] = useState(initialCurrentGpa);
   const [gpaScale, setGpaScale] = useState(initialGpaScale || "5.0");
@@ -85,36 +71,56 @@ export function ProfileEditor({
 
     try {
       if (isDemo) {
-        // Save full profile (including runtime metrics) to localStorage
-        const profileData = { name, university, targetGpa: finalTargetGpa, currentGpa: finalCurrentGpa, gpaScale };
-        localStorage.setItem("passam_demo_profile", JSON.stringify(profileData));
+        // Merge profile fields into localStorage so streak/cardsMastered/goals are preserved
+        const profileData = {
+          name,
+          track,
+          university,
+          classLevel,
+          targetExam,
+          targetGpa: finalTargetGpa,
+          currentGpa: finalCurrentGpa,
+          gpaScale,
+        };
+        mergeDemoProfileStorage(profileData);
         // Cookie stores identity only (abbreviated keys ≈ 150 B) — no runtime metrics
         setPassamCookie("passam_demo_profile", JSON.stringify(buildCookieProfile(profileData)), 7);
+        setCurrentGpa(finalCurrentGpa);
+        setTargetGpa(finalTargetGpa);
 
+        window.dispatchEvent(new Event("passam-profile-updated"));
+        router.refresh();
         setMessage({ text: "Demo profile updated successfully!", type: "success" });
-        
-        // Reload to sync page headers and layout initials
-        setTimeout(() => {
-          window.location.reload();
-        }, 800);
       } else {
-        // Save to real Supabase auth metadata
-        const supabase = createClient();
-        const { error } = await supabase.auth.updateUser({
-          data: {
-            name,
+        const response = await fetch("/api/v1/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: name,
+            track,
             university,
-            target_gpa: finalTargetGpa,
-            current_gpa: finalCurrentGpa,
-            gpa_scale: gpaScale,
-          },
+            class_level: track === "exam_prep" ? classLevel : "",
+            target_exam: track === "exam_prep" ? targetExam : "",
+            ...(track === "university"
+              ? {
+                  target_gpa: finalTargetGpa,
+                  current_gpa: finalCurrentGpa,
+                  gpa_scale: gpaScale,
+                }
+              : {}),
+          }),
         });
 
-        if (error) {
-          throw error;
+        if (!response.ok) {
+          const payload = (await response.json()) as { error?: { message?: unknown } };
+          const apiMessage = payload.error?.message;
+          throw new Error(
+            typeof apiMessage === "string" ? apiMessage : "Failed to save profile details."
+          );
         }
 
         setMessage({ text: "Profile updated successfully!", type: "success" });
+        router.refresh();
       }
       setIsEditing(false);
     } catch (err: unknown) {
@@ -188,25 +194,75 @@ export function ProfileEditor({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-university">
-              Institution
+            <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-track">
+              Education level
             </label>
             <select
-              id="edit-university"
-              value={university}
-              onChange={(e) => setUniversity(e.target.value)}
+              id="edit-track"
+              value={track}
+              onChange={(e) => setTrack(e.target.value as UserTrack)}
               className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 transition-colors font-medium text-foreground dark:bg-zinc-900"
               required
             >
-              {NIGERIAN_UNIVERSITIES.map((uni) => (
-                <option key={uni} value={uni} className="bg-card text-foreground">
-                  {uni}
-                </option>
-              ))}
+              <option value="university">University / tertiary</option>
+              <option value="exam_prep">Secondary school / exam preparation</option>
             </select>
           </div>
 
           <div className="space-y-1.5">
+            <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-university">
+              School / institution
+            </label>
+            <input
+              id="edit-university"
+              type="text"
+              value={university}
+              onChange={(e) => setUniversity(e.target.value)}
+              maxLength={160}
+              className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 transition-colors font-medium text-foreground"
+              required
+            />
+          </div>
+
+          {track === "exam_prep" && (
+            <>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-class-level">
+                  Class / year
+                </label>
+                <select
+                  id="edit-class-level"
+                  value={classLevel}
+                  onChange={(e) => setClassLevel(e.target.value)}
+                  className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 transition-colors font-medium text-foreground dark:bg-zinc-900"
+                  required
+                >
+                  <option value="">Choose your class or year</option>
+                  {SECONDARY_CLASS_LEVELS.map((level) => (
+                    <option key={level} value={level}>{level}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-target-exam">
+                  Main exam goal
+                </label>
+                <select
+                  id="edit-target-exam"
+                  value={targetExam}
+                  onChange={(e) => setTargetExam(e.target.value)}
+                  className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 transition-colors font-medium text-foreground dark:bg-zinc-900"
+                >
+                  <option value="">Choose later</option>
+                  {EXAM_PREP_TARGETS.map((exam) => (
+                    <option key={exam} value={exam}>{exam}</option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+
+          {track === "university" && <div className="space-y-1.5">
             <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-gpa-scale">
               GPA Scale
             </label>
@@ -228,9 +284,9 @@ export function ProfileEditor({
               <option value="5.0" className="bg-card text-foreground">5.0 (Standard Nigerian Scale)</option>
               <option value="4.0" className="bg-card text-foreground">4.0 (US / Private Scale)</option>
             </select>
-          </div>
+          </div>}
 
-          <div className="grid grid-cols-2 gap-4">
+          {track === "university" && <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-current-gpa">
                 Current CGPA
@@ -264,7 +320,7 @@ export function ProfileEditor({
                 required
               />
             </div>
-          </div>
+          </div>}
 
           <div className="flex gap-3 pt-2">
             <button
@@ -278,7 +334,10 @@ export function ProfileEditor({
               type="button"
               onClick={() => {
                 setName(initialName);
+                setTrack(initialTrack);
                 setUniversity(initialUniversity);
+                setClassLevel(initialClassLevel);
+                setTargetExam(initialTargetExam);
                 setTargetGpa(initialTargetGpa);
                 setCurrentGpa(initialCurrentGpa);
                 setGpaScale(initialGpaScale);
@@ -291,11 +350,29 @@ export function ProfileEditor({
           </div>
         </form>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 pt-6 border-t border-border/20">
+        <div className={`grid grid-cols-1 ${track === "university" ? "md:grid-cols-4" : "md:grid-cols-3"} gap-6 pt-6 border-t border-border/20`}>
           <div>
-            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Institution</p>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">School / institution</p>
             <p className="font-bold text-sm text-foreground">{university}</p>
           </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Education level</p>
+            <p className="font-bold text-sm text-foreground">
+              {track === "university" ? "University / tertiary" : "Secondary school / exam prep"}
+            </p>
+          </div>
+          {track === "exam_prep" ? (
+            <>
+              <div>
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Class / year</p>
+                <p className="font-bold text-sm text-foreground">{classLevel || "Not set"}</p>
+              </div>
+              <div>
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Main exam goal</p>
+                <p className="font-bold text-sm text-foreground">{targetExam || "Not set"}</p>
+              </div>
+            </>
+          ) : <>
           <div>
             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">GPA Scale</p>
             <p className="font-bold text-sm text-foreground">{gpaScale === "4.0" ? "4.0 (US/Private)" : "5.0 (Nigerian)"}</p>
@@ -310,6 +387,7 @@ export function ProfileEditor({
               {targetGpa} <Bookmark size={14} className="text-accent" />
             </p>
           </div>
+          </>}
         </div>
       )}
     </div>

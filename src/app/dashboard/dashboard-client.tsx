@@ -1,42 +1,99 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import { createClient } from "@/utils/supabase/client";
-import { BookOpen, Calendar, Target, TrendingUp, Clock, ArrowRight, GraduationCap, Sparkles, AlertCircle, BrainCircuit, CalendarPlus, Check, X, Download, Flame, MessageSquare } from "lucide-react";
+import { Target, TrendingUp, Clock, ArrowRight, GraduationCap, Sparkles, BrainCircuit, CalendarPlus, Check, X, Download, Flame, MessageSquare } from "lucide-react";
 import Link from "next/link";
 import { calculateStreakUpdate } from "@/utils/streak";
 import { migrateLegacyMetadata } from "@/utils/supabase/migrator";
 import { setPassamCookie, buildCookieProfile, readCookieProfile } from "@/utils/cookies";
+import {
+  readDemoProfileStorage,
+  mergeDemoProfileStorage,
+  readDemoArraysStorage,
+  mergeDemoArraysStorage,
+  readDemoSurveyStorage,
+  parseOfflineChatSessions,
+  type DemoArraysStorage,
+  type OfflineChatSession,
+  type SurveyProfile,
+} from "@/utils/demo-storage";
+import {
+  getOnlineStatusServerSnapshot,
+  getOnlineStatusSnapshot,
+  subscribeToOnlineStatus,
+} from "@/utils/browser-state";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
 
 interface DashboardClientProps {
   user: {
     email: string;
     name: string;
+    track: "university" | "exam_prep";
     university: string;
+    classLevel: string;
+    targetExam: string;
     targetGpa: string;
     currentGpa: string;
     gpaScale: string;
     hasTakenSurvey: boolean;
-    surveyProfile: any;
+    surveyProfile: SurveyProfile | null;
     studyStreak: number;
     lastStudyDate?: string;
     cardsMastered: number;
-    recentSessions: any[];
-    quizAttempts: any[];
-    upcomingEvents: any[];
+    recentSessions: NonNullable<DemoArraysStorage["recentSessions"]>;
+    quizAttempts: NonNullable<DemoArraysStorage["quizAttempts"]>;
+    upcomingEvents: NonNullable<DemoArraysStorage["upcomingEvents"]>;
     isDemo: boolean;
   };
 }
 
+type DashboardEvent = NonNullable<DemoArraysStorage["upcomingEvents"]>[number];
+type DashboardSession = NonNullable<DemoArraysStorage["recentSessions"]>[number];
+function subscribeToNotificationPermission(callback: () => void): () => void {
+  window.addEventListener("notification-permission-change", callback);
+  document.addEventListener("visibilitychange", callback);
+  return () => {
+    window.removeEventListener("notification-permission-change", callback);
+    document.removeEventListener("visibilitychange", callback);
+  };
+}
+
+function getNotificationPermissionSnapshot(): NotificationPermission {
+  return "Notification" in window ? Notification.permission : "default";
+}
+
+function getNotificationPermissionServerSnapshot(): NotificationPermission {
+  return "default";
+}
+
 export function DashboardClient({ user }: DashboardClientProps) {
   const supabase = createClient();
-  
-  // Live states synced from initial user
-  const [upcomingEvents, setUpcomingEvents] = useState<any[]>(user.upcomingEvents);
+
+  // Live states synced from initial user (and localStorage for demo mode)
+  const [upcomingEvents, setUpcomingEvents] = useState<DashboardEvent[]>(user.upcomingEvents);
   const [currentGpa, setCurrentGpa] = useState(user.currentGpa);
   const [targetGpa, setTargetGpa] = useState(user.targetGpa);
   const [studyStreak, setStudyStreak] = useState(user.studyStreak);
-  const [recentSessions, setRecentSessions] = useState<any[]>(user.recentSessions);
+  const [cardsMastered, setCardsMastered] = useState(user.cardsMastered);
+  const [hasTakenSurvey, setHasTakenSurvey] = useState(user.hasTakenSurvey);
+  const [surveyProfile, setSurveyProfile] = useState<SurveyProfile | null>(user.surveyProfile);
+  const [recentSessions, setRecentSessions] = useState<DashboardSession[]>(user.recentSessions);
+  const [chatHistory, setChatHistory] = useState<OfflineChatSession[]>([]);
+  const isOnline = useSyncExternalStore(
+    subscribeToOnlineStatus,
+    getOnlineStatusSnapshot,
+    getOnlineStatusServerSnapshot
+  );
+  const notificationPermission = useSyncExternalStore(
+    subscribeToNotificationPermission,
+    getNotificationPermissionSnapshot,
+    getNotificationPermissionServerSnapshot
+  );
 
   // Form States for Scheduling
   const [isAddingEvent, setIsAddingEvent] = useState(false);
@@ -48,19 +105,23 @@ export function DashboardClient({ user }: DashboardClientProps) {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Push Notifications and Progress Report States
-  const [notificationPermission, setNotificationPermission] = useState<string>("default");
   const [emailHtml, setEmailHtml] = useState<string>("");
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [isLoadingEmail, setIsLoadingEmail] = useState(false);
-  
-  // APK Sideload & PWA State
-  const [isApkModalOpen, setIsApkModalOpen] = useState(false);
-  const [apkActiveTab, setApkActiveTab] = useState<"apk" | "pwa">("apk");
+
+  // PWA Install Prompt State
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [pwaPlatformTab, setPwaPlatformTab] = useState<"android" | "ios">("android");
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotificationPermission(Notification.permission);
-    }
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e as BeforeInstallPromptEvent);
+    };
+
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
   }, []);
 
   const handleRequestNotificationPermission = async () => {
@@ -71,11 +132,11 @@ export function DashboardClient({ user }: DashboardClientProps) {
     
     try {
       const permission = await Notification.requestPermission();
-      setNotificationPermission(permission);
+      window.dispatchEvent(new Event("notification-permission-change"));
       
       if (permission === "granted") {
         new Notification("Notifications Enabled! 🔔", {
-          body: "PassAm will now alert you about upcoming reading sessions, midterms, and daily consistency challenges.",
+          body: "PassAm will now alert you about upcoming study sessions, assessments, and daily learning goals.",
         });
       }
     } catch (err) {
@@ -103,18 +164,21 @@ export function DashboardClient({ user }: DashboardClientProps) {
           gpa: currentGpa,
           targetGpa: targetGpa,
           gpaScale: user.gpaScale || "5.0",
+          track: user.track,
+          classLevel: user.classLevel,
+          targetExam: user.targetExam,
           studyStreak: studyStreak,
-          cardsMastered: user.cardsMastered,
+          cardsMastered: cardsMastered,
           upcomingEvents: upcomingEvents,
         }),
       });
       const data = await res.json();
-      if (data.html) {
+      if (res.ok && data.html) {
         setEmailHtml(data.html);
         setIsEmailModalOpen(true);
         triggerBrowserNotification();
       } else {
-        alert("Failed to compile progress report.");
+        alert(data.error || "Failed to compile progress report.");
       }
     } catch (err) {
       console.error("Error triggering progress email:", err);
@@ -124,46 +188,53 @@ export function DashboardClient({ user }: DashboardClientProps) {
     }
   };
 
-  const handleDownloadApk = () => {
-    // Start downloading the file
-    const link = document.createElement("a");
-    link.href = "/downloads/passam-v1.0.apk";
-    link.download = "passam-v1.0.apk";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    // Open the detailed instructions modal
-    setIsApkModalOpen(true);
+  const handleInstallPwa = async () => {
+    if (installPromptEvent) {
+      try {
+        await installPromptEvent.prompt();
+        const choice = await installPromptEvent.userChoice;
+        if (choice.outcome === "accepted") {
+          setInstallPromptEvent(null);
+          return;
+        }
+      } catch (err) {
+        console.error("PWA install prompt failed:", err);
+      }
+    }
+    setIsInstallModalOpen(true);
   };
 
   // Auto-check and update calendar-day study streak on dashboard mount
   useEffect(() => {
     async function checkDailyStreak() {
+      // For demo users, hydrate from localStorage FIRST so streak isn't reset to 1
+      const demoStored = user.isDemo ? readDemoProfileStorage() : null;
+      const baseStreak = user.isDemo ? (demoStored?.studyStreak ?? 0) : user.studyStreak;
+      const baseLastDate = user.isDemo ? (demoStored?.lastStudyDate ?? "") : user.lastStudyDate;
+
+      if (user.isDemo && demoStored) {
+        if (demoStored.cardsMastered !== undefined) setCardsMastered(demoStored.cardsMastered);
+        if (demoStored.currentGpa) setCurrentGpa(demoStored.currentGpa);
+        if (demoStored.targetGpa) setTargetGpa(demoStored.targetGpa);
+      }
+
       const { streak: updatedStreak, lastStudyDate: updatedDate, shouldUpdate } = calculateStreakUpdate(
-        user.studyStreak,
-        user.lastStudyDate
+        baseStreak,
+        baseLastDate
       );
 
+      setStudyStreak(updatedStreak);
+
       if (shouldUpdate) {
-        setStudyStreak(updatedStreak);
-        
         try {
           if (user.isDemo) {
-            // Read existing demo profile
-            const profileStr = localStorage.getItem("passam_demo_profile");
-            const existingProfile = profileStr ? JSON.parse(profileStr) : {};
-            const slimProfile = {
-              ...existingProfile,
+            mergeDemoProfileStorage({
               studyStreak: updatedStreak,
               lastStudyDate: updatedDate,
-            };
-            localStorage.setItem("passam_demo_profile", JSON.stringify(slimProfile));
-            // Write abbreviated cookie profile (identity fields only — keeps cookie under 200B)
+            });
             const existing = readCookieProfile();
             setPassamCookie("passam_demo_profile", JSON.stringify(buildCookieProfile(existing)), 7);
           } else {
-            // Save to real Supabase
             const { error } = await supabase.auth.updateUser({
               data: {
                 study_streak: updatedStreak,
@@ -179,19 +250,26 @@ export function DashboardClient({ user }: DashboardClientProps) {
     }
 
     checkDailyStreak();
-  }, []);
+  }, [user.isDemo, user.studyStreak, user.lastStudyDate, supabase]);
 
-  // Fetch upcoming events & recent sessions on mount (with legacy metadata migration)
+  // Fetch upcoming events, recent sessions, survey profile & chat history on mount
   useEffect(() => {
     async function loadDashboardData() {
       if (user.isDemo) {
-        // Load from localStorage for demo users
         try {
-          const arraysStr = localStorage.getItem("passam_demo_arrays");
-          if (arraysStr) {
-            const parsed = JSON.parse(arraysStr);
-            if (parsed.upcomingEvents) setUpcomingEvents(parsed.upcomingEvents);
-            if (parsed.recentSessions) setRecentSessions(parsed.recentSessions);
+          const parsed = readDemoArraysStorage();
+          if (parsed.upcomingEvents) setUpcomingEvents(parsed.upcomingEvents);
+          if (parsed.recentSessions) setRecentSessions(parsed.recentSessions);
+
+          const demoSurvey = readDemoSurveyStorage();
+          if (demoSurvey.hasTakenSurvey) {
+            setHasTakenSurvey(true);
+            setSurveyProfile(demoSurvey.surveyProfile);
+          }
+
+          const rawChats = localStorage.getItem("passam_chat_sessions");
+          if (rawChats) {
+            setChatHistory(parseOfflineChatSessions(JSON.parse(rawChats)));
           }
         } catch (e) {
           console.error("Failed to load demo arrays:", e);
@@ -211,9 +289,8 @@ export function DashboardClient({ user }: DashboardClientProps) {
             .order("time", { ascending: true });
 
           if (dbEvents && !eventsErr) {
-            // Map table column names to client state formats if needed
             setUpcomingEvents(
-              dbEvents.map((ev: any) => ({
+              dbEvents.map((ev) => ({
                 id: ev.id,
                 title: ev.title,
                 type: ev.type,
@@ -231,6 +308,17 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
           if (dbSessions && !sessionsErr) {
             setRecentSessions(dbSessions);
+          }
+
+          // 4. Fetch chat sessions from dedicated table
+          const { data: dbChats, error: chatsErr } = await supabase
+            .from("chat_sessions")
+            .select("id, title, messages, created_at")
+            .order("created_at", { ascending: false })
+            .limit(5);
+
+          if (dbChats && !chatsErr) {
+            setChatHistory(parseOfflineChatSessions(dbChats));
           }
         } catch (err) {
           console.error("Failed to fetch dashboard user data from tables:", err);
@@ -260,34 +348,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
     try {
       if (user.isDemo) {
-        // Arrays go to localStorage ONLY — never in cookies (prevents 431 header bloat)
-        const arraysStr = localStorage.getItem("passam_demo_arrays");
-        const existingArrays = arraysStr ? JSON.parse(arraysStr) : {};
-        const updatedArrays = { ...existingArrays, upcomingEvents: updatedEvents };
-        localStorage.setItem("passam_demo_arrays", JSON.stringify(updatedArrays));
-
-        // Cookie stores only scalar profile fields — keep it tiny
-        const profileStr = localStorage.getItem("passam_demo_profile");
-        const existingProfile = profileStr ? JSON.parse(profileStr) : {};
-        const slimProfile = {
-          name: existingProfile.name,
-          university: existingProfile.university,
-          targetGpa: existingProfile.targetGpa,
-          currentGpa: existingProfile.currentGpa,
-          gpaScale: existingProfile.gpaScale || "5.0",
-          studyStreak: existingProfile.studyStreak,
-          cardsMastered: existingProfile.cardsMastered,
-        };
-        // Write abbreviated cookie profile via size-guarded utility
-        const cpBase = readCookieProfile();
-        setPassamCookie("passam_demo_profile", JSON.stringify(buildCookieProfile({
-          name:       existingProfile.name       ?? cpBase.name,
-          university: existingProfile.university ?? cpBase.university,
-          targetGpa:  existingProfile.targetGpa  ?? cpBase.targetGpa,
-          currentGpa: existingProfile.currentGpa ?? cpBase.currentGpa,
-          gpaScale:   existingProfile.gpaScale   ?? cpBase.gpaScale,
-        })), 7);
-
+        mergeDemoArraysStorage({ upcomingEvents: updatedEvents });
         setUpcomingEvents(updatedEvents);
         setSuccessMsg("Event added to schedule!");
       } else {
@@ -323,7 +384,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
   };
 
   // Google Calendar Integration - Quick Add Link Generator
-  const generateGoogleCalendarUrl = (ev: any) => {
+  const generateGoogleCalendarUrl = (ev: DashboardEvent) => {
     const startDate = new Date(ev.time);
     const endDate = new Date(startDate.getTime() + ev.duration * 60 * 1000);
     
@@ -339,7 +400,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
   };
 
   // Native Calendar (.ics) Generator & Auto-Downloader
-  const downloadIcsFile = (ev: any) => {
+  const downloadIcsFile = (ev: DashboardEvent) => {
     const startDate = new Date(ev.time);
     const endDate = new Date(startDate.getTime() + ev.duration * 60 * 1000);
 
@@ -422,14 +483,33 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
   const weeklyData = getWeeklyConsistency();
 
-  // Upgraded chats layout using real history
-  const recentChats = recentSessions.map((session, idx) => ({
-    id: session.id || String(idx),
-    title: session.title || "AI Tutor Session",
-    detail: session.detail || "Active recall syllabus exploration",
-    time: session.time || "Active now",
-    topic: session.course || "General",
-  }));
+  // Combine real Study Hub chat sessions with recent assessment sessions
+  const recentChats =
+    chatHistory.length > 0
+      ? chatHistory.slice(0, 5).map((chat, idx) => {
+          const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+          const lastMsg = msgs[msgs.length - 1];
+          const updatedTs = chat.updatedAt;
+          return {
+            id: chat.id || String(idx),
+            href: `/study?session=${encodeURIComponent(chat.id || "")}`,
+            title: chat.title || "AI Tutor Session",
+            detail:
+              typeof lastMsg?.content === "string" && lastMsg.content.trim()
+                ? lastMsg.content.slice(0, 120)
+                : "Active recall syllabus exploration",
+            time: new Date(updatedTs).toLocaleDateString("en-NG", { month: "short", day: "numeric" }),
+            topic: "AI",
+          };
+        })
+      : recentSessions.map((session, idx) => ({
+          id: session.id || String(idx),
+          href: "/study",
+          title: session.title || "AI Tutor Session",
+          detail: session.detail || "Active recall syllabus exploration",
+          time: session.time || "Active now",
+          topic: session.course || "General",
+        }));
 
 
   return (
@@ -450,26 +530,40 @@ export function DashboardClient({ user }: DashboardClientProps) {
                   <Sparkles size={8} className="animate-pulse" /> Demo Mode
                 </span>
               )}
-              {user.hasTakenSurvey && user.surveyProfile && (
+              {hasTakenSurvey && surveyProfile && (
                 <span className="text-[9px] uppercase font-black bg-accent/20 text-accent border border-accent/30 px-2 py-0.5 rounded-full flex items-center gap-0.5">
-                  <BrainCircuit size={8} /> {user.surveyProfile.archetype}
+                  <BrainCircuit size={8} /> {surveyProfile.archetype}
                 </span>
               )}
             </div>
             <p className="text-muted-foreground text-sm font-medium mt-1">
-              {user.university ? `Pursuing academic excellence at ${user.university}` : "Ready to ace your exams? Let's build your study streak today."}
+              {user.track === "exam_prep"
+                ? [
+                    user.classLevel,
+                    user.targetExam ? `Preparing for ${user.targetExam}` : "",
+                    user.university,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "Ready to build your school study streak."
+                : user.university
+                  ? `Studying at ${user.university}`
+                  : "Ready to ace your exams? Let's build your study streak today."}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-bold bg-green-500/10 text-green-400 px-4 py-2 rounded-full border border-green-500/20" style={{ boxShadow: '0 0 15px rgba(34, 197, 94, 0.1)' }}>
-          <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse"></span>
-          Offline Engine Active & Synced
+        <div className={`flex items-center gap-2 text-xs font-bold px-4 py-2 rounded-full border ${
+          isOnline
+            ? "bg-green-500/10 text-green-400 border-green-500/20"
+            : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+        }`} style={{ boxShadow: '0 0 15px rgba(34, 197, 94, 0.1)' }}>
+          <span className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-500"}`}></span>
+          {isOnline ? "Online · Synced" : "Offline Mode · Local Cache Active"}
         </div>
       </div>
 
       {/* Survey Diagnostic Callout Banner */}
-      {!user.hasTakenSurvey && (
+      {!hasTakenSurvey && (
         <div className="p-6 glass rounded-3xl border border-accent/30 bg-accent/5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 relative overflow-hidden animate-in slide-in-from-top-4 duration-500">
           <div className="absolute top-0 right-0 w-32 h-32 bg-accent/5 rounded-full blur-2xl pointer-events-none"></div>
           <div className="flex items-start gap-4">
@@ -495,32 +589,44 @@ export function DashboardClient({ user }: DashboardClientProps) {
       {/* Grid Statistics widgets - Upgraded to show Live Streak Graph Card side by side */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         
-        {/* Card 1: GPA */}
-        <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
-          <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
-          <div className="flex justify-between items-start">
+        {user.track === "university" ? (
+          <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
+            <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
+            <div className="flex justify-between items-start">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Current GPA</p>
+                <p className="text-4xl font-black">
+                  {currentGpa}
+                  <span className="text-sm font-semibold text-muted-foreground ml-1">/ {user.gpaScale === "4.0" ? "4.00" : "5.00"}</span>
+                </p>
+              </div>
+              <div className="p-3 bg-primary/10 text-primary rounded-2xl glow-primary">
+                <TrendingUp size={22} />
+              </div>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-3 border-t border-border/20">
+              <Target size={14} className="text-accent" />
+              <span>
+                Target: {targetGpa} (
+                {user.gpaScale === "4.0"
+                  ? (Number(targetGpa) >= 3.5 ? "First Class Equivalent" : "Second Class Upper Equivalent")
+                  : (Number(targetGpa) >= 4.5 ? "First Class" : "Second Class Upper")
+                })
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
             <div className="space-y-1">
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Current GPA</p>
-              <p className="text-4xl font-black">
-                {currentGpa}
-                <span className="text-sm font-semibold text-muted-foreground ml-1">/ {user.gpaScale === "4.0" ? "4.00" : "5.00"}</span>
-              </p>
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Learning pathway</p>
+              <p className="text-2xl font-black">{user.targetExam || "School exam preparation"}</p>
             </div>
-            <div className="p-3 bg-primary/10 text-primary rounded-2xl glow-primary">
-              <TrendingUp size={22} />
-            </div>
+            <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-3 border-t border-border/20">
+              <Target size={14} className="text-accent" />
+              {user.classLevel || "Build confidence one topic at a time"}
+            </p>
           </div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-3 border-t border-border/20">
-            <Target size={14} className="text-accent" />
-            <span>
-              Target: {targetGpa} (
-              {user.gpaScale === "4.0"
-                ? (Number(targetGpa) >= 3.5 ? "First Class Equivalent" : "Second Class Upper Equivalent")
-                : (Number(targetGpa) >= 4.5 ? "First Class" : "Second Class Upper")
-              })
-            </span>
-          </div>
-        </div>
+        )}
 
         {/* Card 2: Live Study Streak Metric Graph Card */}
         <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 border border-orange-500/20 bg-orange-500/5 relative overflow-hidden group md:col-span-2">
@@ -635,7 +741,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
                     </div>
                     
                     <Link
-                      href="/study"
+                      href={chat.href}
                       className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-[10px] uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all flex items-center gap-1 group-hover:shadow-md group-hover:shadow-primary/10 cursor-pointer"
                     >
                       <MessageSquare size={11} /> Resume
@@ -655,7 +761,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
                 </div>
                 <div>
                   <h3 className="font-black text-sm text-primary">Interactive Study & Exam Scheduler</h3>
-                  <p className="text-xs text-muted-foreground mt-0.5">Queue up upcoming midterms, finals, or syllabus reading blocks.</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">Plan for upcoming tests, exams, and study sessions.</p>
                 </div>
               </div>
               
@@ -684,7 +790,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
                       type="text" 
                       value={eventTitle}
                       onChange={(e) => setEventTitle(e.target.value)}
-                      placeholder="E.g. CSC 301 Midterm exam, or Calculus revision..."
+                      placeholder="E.g. Biology revision, a practice test, or a study session..."
                       className="w-full bg-foreground/5 border border-border/80 rounded-xl px-3.5 py-2 text-xs font-semibold text-foreground focus:outline-none focus:border-primary/50"
                       required
                     />
@@ -694,7 +800,16 @@ export function DashboardClient({ user }: DashboardClientProps) {
                     <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Category Type</label>
                     <select
                       value={eventType}
-                      onChange={(e) => setEventType(e.target.value as any)}
+                      onChange={(e) => {
+                        const selectedType = e.target.value;
+                        if (
+                          selectedType === "Reading Session" ||
+                          selectedType === "Test" ||
+                          selectedType === "Exam"
+                        ) {
+                          setEventType(selectedType);
+                        }
+                      }}
                       className="w-full bg-foreground/5 border border-border/80 rounded-xl px-3.5 py-2 text-xs font-semibold text-foreground focus:outline-none focus:border-primary/50 dark:bg-zinc-900"
                     >
                       <option value="Reading Session">Reading Session</option>
@@ -847,7 +962,33 @@ export function DashboardClient({ user }: DashboardClientProps) {
               </div>
             </Link>
 
-            {user.hasTakenSurvey && user.surveyProfile && (
+            <Link 
+              href="/study-plan"
+              className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-border/50 hover:border-primary/40"
+            >
+              <div>
+                <h4 className="font-bold text-sm">Weekly Study Planner</h4>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal font-medium">Auto-schedule weak topics & export .ics calendars.</p>
+              </div>
+              <div className="p-2 bg-primary/10 text-primary rounded-xl group-hover:translate-x-1.5 transition-all">
+                <ArrowRight size={16} />
+              </div>
+            </Link>
+
+            <Link 
+              href="/analytics"
+              className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-border/50 hover:border-cyan-500/40"
+            >
+              <div>
+                <h4 className="font-bold text-sm">Mastery & Weak Topics</h4>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal font-medium">Inspect topic accuracy charts and pending syncs.</p>
+              </div>
+              <div className="p-2 bg-cyan-500/10 text-cyan-400 rounded-xl group-hover:translate-x-1.5 transition-all">
+                <ArrowRight size={16} />
+              </div>
+            </Link>
+
+            {hasTakenSurvey && surveyProfile && (
               <div className="p-5 glass rounded-3xl border border-accent/25 bg-accent/5 space-y-3 relative overflow-hidden animate-in slide-in-from-bottom-2 duration-300">
                 <div className="absolute top-0 right-0 w-24 h-24 bg-accent/5 rounded-full blur-xl pointer-events-none"></div>
                 <div className="flex items-center gap-2">
@@ -855,7 +996,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
                   <h4 className="font-bold text-xs uppercase tracking-wider text-accent">AI Study Plan</h4>
                 </div>
                 <p className="text-xs font-semibold leading-relaxed text-foreground/90">
-                  {user.surveyProfile.strategy}
+                  {surveyProfile.strategy}
                 </p>
               </div>
             )}
@@ -906,7 +1047,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
               </div>
             </div>
 
-            {/* 2. Download Native APK Mobile Card */}
+            {/* 2. Install PassAm Mobile PWA Card */}
             <div 
               className="p-5 glass rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/5 to-purple-500/5 space-y-4 hover-glide relative overflow-hidden group animate-in fade-in duration-500"
               style={{ boxShadow: '0 0 20px rgba(99, 102, 241, 0.05)' }}
@@ -915,20 +1056,20 @@ export function DashboardClient({ user }: DashboardClientProps) {
               
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-indigo-500/15 text-indigo-400 rounded-xl">
-                  <Download size={18} className="animate-bounce" />
+                  <Download size={18} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-sm text-indigo-300">PassAm Native APK</h4>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">Install on Android or iOS for premium offline setup.</p>
+                  <h4 className="font-bold text-sm text-indigo-300">PassAm Mobile App</h4>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">Install as a home-screen PWA on Android or iOS.</p>
                 </div>
               </div>
 
               <button
-                onClick={handleDownloadApk}
+                onClick={handleInstallPwa}
                 type="button"
                 className="w-full text-center bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs py-2.5 rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-500/20 cursor-pointer"
               >
-                Download Mobile App
+                {installPromptEvent ? "Install PassAm App" : "Install Mobile App"}
               </button>
             </div>
 
@@ -977,11 +1118,12 @@ export function DashboardClient({ user }: DashboardClientProps) {
               </div>
             </div>
 
-            {/* Email Body Rendering via srcDoc (safe, style-isolated iframe) */}
+            {/* Email Body Rendering via sandboxed srcDoc (script-isolated iframe) */}
             <div className="flex-1 bg-white">
               <iframe
                 title="Email Content Simulator"
                 srcDoc={emailHtml}
+                sandbox=""
                 className="w-full h-full border-none"
               />
             </div>
@@ -1003,8 +1145,8 @@ export function DashboardClient({ user }: DashboardClientProps) {
         </div>
       )}
 
-      {/* APK Mobile App Installation Helper Modal */}
-      {isApkModalOpen && (
+      {/* Mobile PWA Installation Helper Modal */}
+      {isInstallModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-md animate-in fade-in duration-300">
           <div 
             className="w-full max-w-lg bg-card border border-border/80 rounded-3xl overflow-hidden shadow-2xl flex flex-col animate-in zoom-in-95 duration-300"
@@ -1017,11 +1159,11 @@ export function DashboardClient({ user }: DashboardClientProps) {
                 </div>
                 <div>
                   <h3 className="font-extrabold text-base text-left">Install PassAm Mobile</h3>
-                  <p className="text-[11px] text-muted-foreground text-left">Setup native app experience on your smartphone</p>
+                  <p className="text-[11px] text-muted-foreground text-left">Add PassAm to your phone&apos;s home screen</p>
                 </div>
               </div>
               <button 
-                onClick={() => setIsApkModalOpen(false)}
+                onClick={() => setIsInstallModalOpen(false)}
                 type="button"
                 className="p-1 rounded-lg hover:bg-foreground/5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
@@ -1032,100 +1174,60 @@ export function DashboardClient({ user }: DashboardClientProps) {
             {/* Tabs Trigger */}
             <div className="flex border-b border-border/30 bg-foreground/[0.01]">
               <button
-                onClick={() => setApkActiveTab("apk")}
+                onClick={() => setPwaPlatformTab("android")}
                 type="button"
                 className={`flex-1 py-3 text-xs font-bold transition-all border-b-2 cursor-pointer ${
-                  apkActiveTab === "apk" 
-                    ? "border-indigo-500 text-indigo-400 bg-indigo-500/5" 
+                  pwaPlatformTab === "android"
+                    ? "border-indigo-500 text-indigo-400 bg-indigo-500/5"
                     : "border-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
-                Android APK (Native)
+                Android (Chrome)
               </button>
               <button
-                onClick={() => setApkActiveTab("pwa")}
+                onClick={() => setPwaPlatformTab("ios")}
                 type="button"
                 className={`flex-1 py-3 text-xs font-bold transition-all border-b-2 cursor-pointer ${
-                  apkActiveTab === "pwa" 
+                  pwaPlatformTab === "ios"
                     ? "border-indigo-500 text-indigo-400 bg-indigo-500/5" 
                     : "border-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
-                Home-Screen PWA Setup
+                iOS (Safari)
               </button>
             </div>
 
             {/* Tab content wrapper */}
-            <div className="p-6 space-y-6 flex-1 max-h-[60vh] overflow-y-auto">
-              {apkActiveTab === "apk" ? (
-                <div className="space-y-4 animate-in fade-in duration-300">
-                  <div className="p-3.5 bg-indigo-500/10 text-indigo-300 text-xs font-semibold rounded-2xl border border-indigo-500/20 leading-relaxed text-left">
-                    🚀 Your download for <strong>passam-v1.0.apk</strong> started automatically! Use the steps below to sideload and install it on Android.
-                  </div>
+            <div className="p-6 space-y-4 flex-1 max-h-[60vh] overflow-y-auto">
+              <div className="p-3.5 bg-emerald-500/10 text-emerald-400 text-xs font-semibold rounded-2xl border border-emerald-500/20 leading-relaxed text-left">
+                Installing PassAm as a Progressive Web App (PWA) creates a full-screen launcher icon without needing to sideload APK files.
+              </div>
 
-                  <div className="space-y-4 pt-1">
-                    <div className="flex gap-4">
-                      <div className="h-7 w-7 rounded-lg bg-foreground/5 border border-border flex items-center justify-center font-black text-xs text-indigo-400 shrink-0">1</div>
-                      <p className="text-xs text-muted-foreground leading-relaxed pt-0.5 text-left">
-                        <strong className="text-foreground">Download the APK:</strong> Locate `passam-v1.0.apk` inside your device's Downloads directory.
-                      </p>
-                    </div>
-
-                    <div className="flex gap-4">
-                      <div className="h-7 w-7 rounded-lg bg-foreground/5 border border-border flex items-center justify-center font-black text-xs text-indigo-400 shrink-0">2</div>
-                      <p className="text-xs text-muted-foreground leading-relaxed pt-0.5 text-left">
-                        <strong className="text-foreground">Allow Unknown Sources:</strong> Go to <strong className="text-foreground">Settings &gt; Security &gt; Privacy</strong> or click the installer prompt to "Allow installations from this source".
-                      </p>
-                    </div>
-
-                    <div className="flex gap-4">
-                      <div className="h-7 w-7 rounded-lg bg-foreground/5 border border-border flex items-center justify-center font-black text-xs text-indigo-400 shrink-0">3</div>
-                      <p className="text-xs text-muted-foreground leading-relaxed pt-0.5 text-left">
-                        <strong className="text-foreground">Install & Run:</strong> Open the package, tap "Install", then open PassAm to experience the offline database syncing without browser controls.
-                      </p>
-                    </div>
-                  </div>
+              {pwaPlatformTab === "android" ? (
+                <div className="p-4 bg-background border border-border/40 rounded-2xl space-y-2">
+                  <h4 className="text-xs font-bold text-foreground text-left">Android (Chrome Browser)</h4>
+                  <ol className="list-decimal list-inside text-xs text-muted-foreground space-y-1.5 pl-1 leading-relaxed text-left">
+                    <li>Open this site inside <strong className="text-foreground">Google Chrome</strong>.</li>
+                    <li>Tap the <strong className="text-foreground">Menu (three dots)</strong> at the top-right corner.</li>
+                    <li>Tap <strong className="text-foreground">Add to Home Screen</strong> or <strong className="text-foreground">Install App</strong>.</li>
+                  </ol>
                 </div>
               ) : (
-                <div className="space-y-4 animate-in fade-in duration-300">
-                  <div className="p-3.5 bg-emerald-500/10 text-emerald-400 text-xs font-semibold rounded-2xl border border-emerald-500/20 leading-relaxed text-left">
-                    💡 Installing the PWA creates a lightweight launcher icon on your phone without requiring file downloads. Ideal for both iOS Safari & Android Chrome!
-                  </div>
-
-                  <div className="space-y-4 pt-1">
-                    <div className="p-4 bg-background border border-border/40 rounded-2xl space-y-2">
-                      <h4 className="text-xs font-bold text-foreground text-left">🍏 For iOS (Safari Browser)</h4>
-                      <ol className="list-decimal list-inside text-xs text-muted-foreground space-y-1.5 pl-1 leading-relaxed text-left">
-                        <li>Open <span className="text-primary font-bold">https://passam.app</span> inside Safari.</li>
-                        <li>Tap the <strong className="text-foreground">Share</strong> icon at the bottom of the browser.</li>
-                        <li>Scroll down and select <strong className="text-foreground">Add to Home Screen</strong>.</li>
-                      </ol>
-                    </div>
-
-                    <div className="p-4 bg-background border border-border/40 rounded-2xl space-y-2">
-                      <h4 className="text-xs font-bold text-foreground text-left">🤖 For Android (Chrome Browser)</h4>
-                      <ol className="list-decimal list-inside text-xs text-muted-foreground space-y-1.5 pl-1 leading-relaxed text-left">
-                        <li>Open <span className="text-primary font-bold">https://passam.app</span> inside Chrome.</li>
-                        <li>Tap the <strong className="text-foreground">Menu (three dots)</strong> at the top-right corner.</li>
-                        <li>Tap <strong className="text-foreground">Add to Home Screen</strong> or <strong className="text-foreground">Install App</strong>.</li>
-                      </ol>
-                    </div>
-                  </div>
+                <div className="p-4 bg-background border border-border/40 rounded-2xl space-y-2">
+                  <h4 className="text-xs font-bold text-foreground text-left">iOS (Safari Browser)</h4>
+                  <ol className="list-decimal list-inside text-xs text-muted-foreground space-y-1.5 pl-1 leading-relaxed text-left">
+                    <li>Open this site inside <strong className="text-foreground">Safari</strong>.</li>
+                    <li>Tap the <strong className="text-foreground">Share</strong> icon at the bottom of the browser.</li>
+                    <li>Scroll down and select <strong className="text-foreground">Add to Home Screen</strong>.</li>
+                  </ol>
                 </div>
               )}
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-4 bg-background border-t border-border/40 flex justify-between items-center">
+            <div className="px-6 py-4 bg-background border-t border-border/40 flex justify-end items-center">
               <button
-                onClick={() => handleDownloadApk()}
-                type="button"
-                className="bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-400 border border-indigo-500/25 font-bold text-xs px-4 py-2 rounded-xl transition-all cursor-pointer"
-              >
-                Re-download APK
-              </button>
-              <button
-                onClick={() => setIsApkModalOpen(false)}
+                onClick={() => setIsInstallModalOpen(false)}
                 type="button"
                 className="bg-foreground text-background font-bold text-xs px-4 py-2 rounded-xl hover:bg-foreground/90 transition-all cursor-pointer"
               >

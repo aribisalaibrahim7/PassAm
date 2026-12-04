@@ -1,58 +1,80 @@
-import { createGroq } from "@ai-sdk/groq";
-import { streamText } from "ai";
-
-// Use the official @ai-sdk/groq provider — always targets /v1/chat/completions
-// @ai-sdk/openai v3+ defaults to the new Responses API which Groq does not support
-const groqProvider = createGroq({
-  apiKey: process.env.GROQ_API_KEY,
-});
+import { requireStudentOrDemo } from "@/lib/api/auth";
+import { checkRateLimit, getClientRateKey } from "@/lib/api/rate-limit";
+import { buildTutorSystemPrompt, enforceDailyAiQuota, trimTutorHistory } from "@/lib/ai/guardrails";
+import { streamTutorWithFallback } from "@/lib/ai/provider";
 
 // Allow streaming responses up to 30 seconds
 export const maxDuration = 30;
 
 export async function POST(req: Request) {
+  const auth = await requireStudentOrDemo(req);
+  if (!auth.ok) return auth.response;
+
+  const { supabase, user } = auth.session;
+  const rate = checkRateLimit(getClientRateKey(req, user?.id ?? null, "api-chat"), 20, 60_000);
+  if (!rate.allowed) return rate.response;
+
+  const quota = await enforceDailyAiQuota(supabase, user?.id ?? null);
+  if (!quota.ok) return quota.response;
+
   try {
-    const { messages } = await req.json();
+    const body = await req.json();
+    const { messages, surveyProfile } = body ?? {};
 
-
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return new Response(JSON.stringify({ error: "Messages array is required" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     // Sanitize messages: flatten any parts-based messages into plain string content
-    const formattedMessages = messages
-      .filter((m: any) => m.role === "user" || m.role === "assistant")
-      .map((m: any) => {
-        let content = "";
-        if (typeof m.content === "string") {
-          content = m.content;
-        } else if (m.parts && Array.isArray(m.parts)) {
-          content = m.parts
-            .map((part: any) => {
-              if (typeof part === "string") return part;
-              if (part && part.type === "text") return part.text ?? "";
-              return "";
-            })
-            .join("");
-        }
-        return {
-          role: m.role as "user" | "assistant",
-          content,
-        };
-      })
-      .filter((m: any) => m.content.trim().length > 0);
+    const formattedMessages = trimTutorHistory(
+      messages
+        .filter((m: unknown): m is { role: string; content?: unknown; parts?: unknown[] } =>
+          Boolean(m && typeof m === "object" && "role" in m && (m.role === "user" || m.role === "assistant"))
+        )
+        .map((m) => {
+          let content = "";
+          if (typeof m.content === "string") {
+            content = m.content;
+          } else if (m.parts && Array.isArray(m.parts)) {
+            content = m.parts
+              .map((part: unknown) => {
+                if (typeof part === "string") return part;
+                if (part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part) {
+                  return typeof part.text === "string" ? part.text : "";
+                }
+                return "";
+              })
+              .join("");
+          }
+          return {
+            role: m.role as "user" | "assistant",
+            content,
+          };
+        })
+        .filter((m) => m.content.trim().length > 0),
+      30
+    );
 
-    const result = streamText({
-      model: groqProvider("llama-3.3-70b-versatile"),
-      system: `You are an expert AI tutor named PassAm, specifically tailored for Nigerian university students.
-Your goal is to help them understand complex academic topics efficiently, especially under low-bandwidth constraints.
-Keep your answers concise, direct, and highly informative.
-Use clear markdown formatting: bold for key terms, bullet points for lists, and numbered steps for processes.
-Use simple analogies where possible to explain complex concepts.
-If a student asks a vague question, gently prompt them for more context (e.g., course code or specific topic).`,
+    if (formattedMessages.length === 0) {
+      return new Response(JSON.stringify({ error: "No valid message content provided" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const { result, provider } = await streamTutorWithFallback({
+      system: buildTutorSystemPrompt({ surveyProfile }),
       messages: formattedMessages,
       temperature: 0.7,
     });
 
     // toTextStreamResponse() streams plain text chunks that the client reads via fetch()
-    return result.toTextStreamResponse();
+    const response = result.toTextStreamResponse();
+    response.headers.set("X-PassAm-AI-Provider", provider);
+    return response;
   } catch (error) {
     console.error("Chat API Error:", error);
     return new Response(JSON.stringify({ error: "Failed to generate response" }), {

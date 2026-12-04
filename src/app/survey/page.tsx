@@ -61,9 +61,9 @@ const QUESTIONS: Question[] = [
     id: 5,
     text: "What is your main target for the upcoming exams?",
     options: [
-      { key: "A", label: "Aiming for a solid First Class GPA (4.50+ / 5.00 or 3.50+ / 4.00)", text: "Academics Supremacy" },
-      { key: "B", label: "Significantly boosting my CGPA to a safe Second Class Upper", text: "Performance Growth" },
-      { key: "C", label: "Mastering complex programming/math applications with confidence", text: "Specialization Mastery" },
+      { key: "A", label: "Achieving my best results in upcoming exams", text: "Academics Supremacy" },
+      { key: "B", label: "Improving my grades by strengthening difficult subjects", text: "Performance Growth" },
+      { key: "C", label: "Mastering challenging topics and applying them with confidence", text: "Specialization Mastery" },
       { key: "D", label: "Studying effectively using offline caching to save expensive internet bundles", text: "Offline Optimization" },
     ],
   },
@@ -239,7 +239,7 @@ export default function SurveyPage() {
             <div className="pt-4 border-t border-border/30">
               <p className="text-[10px] font-black text-accent uppercase tracking-widest mb-1.5">Tailored AI Study Plan</p>
               <div className="p-3.5 bg-primary/5 border border-primary/10 rounded-xl">
-                <p className="text-xs font-medium leading-relaxed text-primary-foreground/90">
+                <p className="text-xs font-medium leading-relaxed text-foreground/90">
                   {profileResult.strategy}
                 </p>
               </div>
