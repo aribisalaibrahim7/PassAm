@@ -33,7 +33,13 @@ const OFFLINE_SHELL_PATHS = new Set([
 const serwist: Serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   precacheOptions: {
-    ignoreURLParametersMatching: [/.*/],
+    ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
+    urlManipulation: ({ url }) => {
+      if (url.searchParams.has("_rsc")) return [];
+      const clean = new URL(url.href);
+      clean.search = "";
+      return [clean];
+    },
   },
   skipWaiting: true,
   clientsClaim: true,

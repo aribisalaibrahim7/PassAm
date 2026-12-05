@@ -98,12 +98,95 @@ export default function AnalyticsPage() {
           const demoProfile = readDemoProfileStorage();
           const demoArrays = readDemoArraysStorage();
           const attemptsList = demoArrays.quizAttempts ?? [];
-          const syncedLocal = localAttempts.filter((a) => a.status === "synced");
-          const combinedCount = attemptsList.length + syncedLocal.length;
+          const scoredLocal = localAttempts.filter((a) => a.percentage !== null);
 
+          const topicBuckets = new Map<
+            string,
+            { totalPct: number; count: number; totalQuestions: number; correct: number; lastAt: string; subject: string }
+          >();
+          const dayBuckets = new Map<string, { totalPct: number; count: number; questions: number }>();
+
+          const recordAttempt = (params: {
+            topic: string;
+            subject: string;
+            pct: number;
+            score: number;
+            total: number;
+            dateIso: string;
+          }) => {
+            const curT = topicBuckets.get(params.topic) ?? {
+              totalPct: 0,
+              count: 0,
+              totalQuestions: 0,
+              correct: 0,
+              lastAt: params.dateIso,
+              subject: params.subject,
+            };
+            curT.totalPct += params.pct;
+            curT.count += 1;
+            curT.totalQuestions += params.total;
+            curT.correct += params.score;
+            if (params.dateIso > curT.lastAt) curT.lastAt = params.dateIso;
+            topicBuckets.set(params.topic, curT);
+
+            const dayKey = params.dateIso.slice(0, 10);
+            const curD = dayBuckets.get(dayKey) ?? { totalPct: 0, count: 0, questions: 0 };
+            curD.totalPct += params.pct;
+            curD.count += 1;
+            curD.questions += params.total;
+            dayBuckets.set(dayKey, curD);
+          };
+
+          for (const a of attemptsList) {
+            recordAttempt({
+              topic: a.title || a.course || "General",
+              subject: a.course || "Curriculum",
+              pct: a.percentage ?? 0,
+              score: a.score ?? 0,
+              total: a.total ?? 1,
+              dateIso: a.time || a.date || new Date().toISOString(),
+            });
+          }
+
+          for (const a of scoredLocal) {
+            recordAttempt({
+              topic: a.quizTitle || "Offline Pack",
+              subject: "Offline Pack",
+              pct: a.percentage ?? 0,
+              score: a.serverScore ?? a.provisionalScore ?? 0,
+              total: a.totalQuestions || 1,
+              dateIso: a.submittedAt || a.updatedAt,
+            });
+          }
+
+          const localTopics: TopicPerformanceRow[] = Array.from(topicBuckets.entries()).map(
+            ([title, b], idx) => ({
+              user_id: uid,
+              subject_id: null,
+              subject_title: b.subject,
+              topic_id: `local-topic-${idx}`,
+              topic_title: title,
+              attempts_count: b.totalQuestions,
+              correct_count: b.correct,
+              accuracy_pct: Math.round(b.totalPct / b.count),
+              last_practiced_at: b.lastAt,
+            })
+          );
+
+          const localDays: DailyActivityRow[] = Array.from(dayBuckets.entries())
+            .sort(([d1], [d2]) => d1.localeCompare(d2))
+            .map(([day, b]) => ({
+              user_id: uid,
+              activity_day: day,
+              attempts_count: b.count,
+              questions_answered: b.questions,
+              avg_percentage: Math.round(b.totalPct / b.count),
+            }));
+
+          const combinedCount = attemptsList.length + scoredLocal.length;
           const scores = [
             ...attemptsList.map((a) => a.percentage ?? 0),
-            ...syncedLocal.map((a) => a.percentage ?? 0),
+            ...scoredLocal.map((a) => a.percentage ?? 0),
           ];
           const avgAcc =
             scores.length > 0
@@ -111,12 +194,14 @@ export default function AnalyticsPage() {
               : 0;
 
           if (active) {
+            setTopics(localTopics);
+            setDailyActivity(localDays);
             setSummary({
               totalAttempts: combinedCount,
               averageAccuracy: avgAcc,
               studyStreak: demoProfile.studyStreak ?? 0,
               cardsMastered: demoProfile.cardsMastered ?? 0,
-              weakTopicsCount: 0,
+              weakTopicsCount: localTopics.filter((t) => t.accuracy_pct < 70).length,
             });
           }
         }

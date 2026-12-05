@@ -57,6 +57,7 @@ export default function Login() {
     setLoading(true);
     // Write demo session cookie via size-guarded utility (expires in 7 days)
     setPassamCookie("passam_demo_session", "true", 7);
+    window.dispatchEvent(new Event("passam-profile-updated"));
     
     setMessage({
       text: "Launching Demo Student Portal...",
@@ -65,8 +66,8 @@ export default function Login() {
 
     setTimeout(() => {
       setLoading(false);
-      window.location.assign("/dashboard");
-    }, 600);
+      router.push("/dashboard");
+    }, 400);
   };
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -118,10 +119,11 @@ export default function Login() {
             setMessage({ text: error.message, type: "error" });
           }
         } else {
+          window.dispatchEvent(new Event("passam-profile-updated"));
           setMessage({ text: "Success! Heading to dashboard...", type: "success" });
           setTimeout(() => {
-            window.location.assign("/dashboard");
-          }, 600);
+            router.push("/dashboard");
+          }, 400);
         }
       } else {
         const { data, error } = await supabase.auth.signUp({
@@ -143,10 +145,11 @@ export default function Login() {
           setMessage({ text: error.message, type: "error" });
         } else {
           if (data.session) {
+            window.dispatchEvent(new Event("passam-profile-updated"));
             setMessage({ text: "Account created successfully. Heading to dashboard...", type: "success" });
             setTimeout(() => {
-              window.location.assign("/dashboard");
-            }, 600);
+              router.push("/dashboard");
+            }, 400);
           } else {
             setConfirmationEmail(normalizedEmail);
             setMessage({

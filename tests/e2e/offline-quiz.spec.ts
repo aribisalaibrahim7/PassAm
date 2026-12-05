@@ -142,9 +142,7 @@ test("offline quiz completion, reload persistence, and reconnect sync", async ({
   ]);
   await expect(reopenedPage.getByText("1/1")).toBeVisible();
   await expect(reopenedPage.getByText("100%")).toBeVisible();
-  await expect(
-    reopenedPage.getByText(/Saved on device · Will sync automatically/i)
-  ).toBeVisible();
+  await expect(reopenedPage.getByText("Synced", { exact: true })).toBeVisible();
 
   // 4. Restore connectivity cleanly
   await context.setOffline(false);

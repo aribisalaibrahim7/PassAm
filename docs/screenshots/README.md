@@ -1,8 +1,9 @@
-# Screenshots & Demo Visuals Checklist
+# Screenshots & Demo Visuals
 
-Capture production screenshots/GIFs into this folder before publishing the portfolio case study:
+All visuals in this directory were captured directly from the running PassAm production build (`npm run build && npm run start`) using Playwright Chromium:
 
-- `dashboard.png`: Student dashboard with streak card, consistency bars, and study planner links.
-- `tutor.png`: Study Hub streaming AI tutor with voice dictation and saved conversation history.
-- `quiz.png`: `/take` quiz runner showing countdown timer, autosave badge, and questions.
-- `offline-sync.gif`: Offline quiz -> `Saved on device` -> reconnect -> `Synced` with verified server score.
+- `dashboard.png`: Student Dashboard with GPA progress, study streak tracker, consistency metrics, and recent sessions.
+- `tutor.png`: Study Hub AI Tutor rendering structured Markdown, KaTeX math (`$P_0 \to P_1 \to \dots \to P_0$`), and comparison tables.
+- `quiz.png`: `/take` offline quiz runner operating in `Offline mode` with `Autosaved locally` state and active question controls.
+- `analytics.png`: Performance & Mastery Analytics with Recharts `Topic Accuracy (%)`, `Daily Activity & Score Trend`, and weak-topic remediation shortcuts.
+- `offline-sync.gif`: End-to-end showcase (Login -> AI Tutor -> Assessments -> Offline Study Pack -> Offline Quiz -> Reconnect & Sync).
