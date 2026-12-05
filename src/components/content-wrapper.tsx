@@ -21,7 +21,7 @@ export function ContentWrapper({ children }: { children: React.ReactNode }) {
 
   return (
     <main 
-      className={`flex-1 pb-16 md:pb-0 relative z-10 transition-all duration-300 ${
+      className={`flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0 relative z-10 transition-all duration-300 ${
         isAuthPage ? "" : "pt-16 md:pt-0"
       } ${
         isAuthPage ? "" : isCollapsed ? "md:pl-20" : "md:pl-64"

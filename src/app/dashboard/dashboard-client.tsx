@@ -513,10 +513,10 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
 
   return (
-    <div className="p-6 md:p-8 space-y-8 animate-in fade-in duration-500">
+    <div className="p-4 sm:p-6 md:p-8 space-y-6 md:space-y-8 animate-in fade-in duration-500">
       
       {/* Welcome Hero Banner */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 p-6 md:p-8 glass rounded-3xl border border-border/30 relative overflow-hidden">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 md:gap-6 p-4 sm:p-6 md:p-8 glass rounded-3xl border border-border/30 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-64 h-64 bg-primary/10 rounded-full blur-3xl pointer-events-none"></div>
         <div className="flex items-center gap-4 relative z-10">
           <div className="p-3.5 bg-primary/10 rounded-2xl text-primary glow-primary">
@@ -564,7 +564,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
       {/* Survey Diagnostic Callout Banner */}
       {!hasTakenSurvey && (
-        <div className="p-6 glass rounded-3xl border border-accent/30 bg-accent/5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 relative overflow-hidden animate-in slide-in-from-top-4 duration-500">
+        <div className="p-4 sm:p-6 glass rounded-3xl border border-accent/30 bg-accent/5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 relative overflow-hidden animate-in slide-in-from-top-4 duration-500">
           <div className="absolute top-0 right-0 w-32 h-32 bg-accent/5 rounded-full blur-2xl pointer-events-none"></div>
           <div className="flex items-start gap-4">
             <div className="p-3 bg-accent/10 rounded-2xl text-accent glow-accent mt-0.5">
@@ -587,10 +587,10 @@ export function DashboardClient({ user }: DashboardClientProps) {
       )}
 
       {/* Grid Statistics widgets - Upgraded to show Live Streak Graph Card side by side */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6">
         
         {user.track === "university" ? (
-          <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
+          <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
             <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
             <div className="flex justify-between items-start">
               <div className="space-y-1">
@@ -616,7 +616,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
             </div>
           </div>
         ) : (
-          <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
+          <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
             <div className="space-y-1">
               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Learning pathway</p>
               <p className="text-2xl font-black">{user.targetExam || "School exam preparation"}</p>

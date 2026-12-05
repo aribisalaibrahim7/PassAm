@@ -618,7 +618,7 @@ export default function Assessments() {
   };
 
   return (
-    <div className="p-6 md:p-8 space-y-8 animate-in fade-in duration-500 max-w-5xl mx-auto">
+    <div className="p-4 sm:p-6 md:p-8 space-y-6 md:space-y-8 animate-in fade-in duration-500 max-w-5xl mx-auto">
       
       {/* Global CSS style injects to support custom immersive 3D flipping transitions conflict-free */}
       <style jsx global>{`
@@ -648,7 +648,7 @@ export default function Assessments() {
       {!activeExam && !activeFlashcardDeck && (
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
-            <h1 className="text-3xl font-extrabold tracking-tight">Assessments & Dynamic Testing</h1>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Assessments & Dynamic Testing</h1>
             <p className="text-muted-foreground text-sm font-medium mt-1">Practice customized flashcards, time-based written tests, or mixed final exam formats.</p>
           </div>
 
@@ -1047,7 +1047,7 @@ export default function Assessments() {
 
       {/* C. Dynamic Assessment Builder Tab */}
       {!activeExam && !activeFlashcardDeck && activeSubTab === "builder" && (
-        <div className="glass p-6 md:p-8 rounded-3xl border border-primary/20 bg-primary/5 space-y-6 relative overflow-hidden">
+        <div className="glass p-4 sm:p-6 md:p-8 rounded-3xl border border-primary/20 bg-primary/5 space-y-5 md:space-y-6 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-48 h-48 bg-primary/5 rounded-bl-[100px] pointer-events-none"></div>
           
           <div className="flex items-center gap-3">

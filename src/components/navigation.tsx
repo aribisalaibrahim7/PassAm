@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield } from "lucide-react";
+import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield, MoreHorizontal } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { readCookieProfile } from "@/utils/cookies";
 import {
@@ -20,6 +20,9 @@ export function Navigation() {
   const pathname = usePathname();
   const [userState, setUserState] = useState<{ name: string; email: string; isDemo: boolean; isAdmin?: boolean } | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   const isCollapsed = useSyncExternalStore(
     subscribeToSidebarState,
     getSidebarStateSnapshot,
@@ -95,6 +98,44 @@ export function Navigation() {
     document.documentElement.classList.toggle("sidebar-collapsed", isCollapsed);
   }, [isCollapsed]);
 
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    drawerCloseRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileDrawerOpen(false);
+        drawerTriggerRef.current?.focus();
+        return;
+      }
+
+      if (event.key !== "Tab" || !drawerRef.current) return;
+      const focusable = Array.from(
+        drawerRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')
+      );
+      if (focusable.length === 0) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileDrawerOpen]);
+
   const toggleSidebar = () => {
     const nextState = !isCollapsed;
     setSidebarState(nextState);
@@ -114,6 +155,9 @@ export function Navigation() {
       ? [{ name: "Admin Studio", href: "/admin", icon: Shield, mobile: false }]
       : []),
   ];
+  const mobilePrimaryItems = navItems.filter((item) =>
+    ["Dashboard", "Study Hub", "Assessments"].includes(item.name)
+  );
 
   // Don't show full navigation sidebar/bottom nav on root/landing page, login, or offline fallback
   const isAuthPage = pathname === "/" || pathname === "/login" || pathname === "/offline";
@@ -126,7 +170,7 @@ export function Navigation() {
   return (
     <>
       {/* Mobile Top Header Bar */}
-      <header className="md:hidden fixed top-0 left-0 right-0 h-16 glass border-b border-border/30 flex items-center justify-between px-4 z-40">
+      <header className="md:hidden fixed top-0 left-0 right-0 h-16 border-b border-border/50 bg-background/95 backdrop-blur-xl flex items-center justify-between px-4 z-40">
         <div className="flex items-center gap-2">
           <h1 className="text-2xl font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-primary to-accent">
             PassAm
@@ -139,92 +183,98 @@ export function Navigation() {
         </div>
         
         <button 
+          ref={drawerTriggerRef}
           onClick={() => setMobileDrawerOpen(true)}
-          className="p-2 text-foreground/80 hover:text-foreground hover:bg-foreground/5 rounded-xl transition-all cursor-pointer"
+          aria-label="Open navigation menu"
+          aria-expanded={mobileDrawerOpen}
+          aria-controls="mobile-navigation-drawer"
+          className="flex h-11 w-11 items-center justify-center rounded-xl text-foreground/80 transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
         >
-          <Menu size={20} />
+          <Menu size={22} />
         </button>
       </header>
 
       {/* Mobile Drawer (Slide-out Overlay Drawer) */}
       {mobileDrawerOpen && (
-        <div className="md:hidden fixed inset-0 z-50 flex justify-end">
-          {/* Blurred Backdrop overlay */}
-          <div 
-            className="fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-300"
+        <div className="md:hidden fixed inset-0 z-[60] flex">
+          <button
+            type="button"
+            aria-label="Close navigation menu"
             onClick={() => setMobileDrawerOpen(false)}
+            className="absolute inset-0 bg-background/75 backdrop-blur-sm"
           />
           
-          {/* Drawer Panel */}
-          <div className="relative w-80 max-w-[85vw] h-full bg-card/95 backdrop-blur-md border-l border-border/40 p-6 flex flex-col justify-between shadow-2xl transition-transform duration-300 ease-out transform translate-x-0 animate-in slide-in-from-right">
-            <div>
-              {/* Header */}
-              <div className="flex items-center justify-between pb-6 border-b border-border/30">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-primary to-accent">
+          <div
+            ref={drawerRef}
+            id="mobile-navigation-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-navigation-title"
+            onClick={(event) => event.stopPropagation()}
+            className="relative flex h-full w-[min(21rem,88vw)] flex-col border-r border-border/60 bg-background shadow-2xl animate-in slide-in-from-left duration-200"
+          >
+            <div className="flex min-h-0 flex-1 flex-col p-5 pt-[calc(1.25rem+env(safe-area-inset-top))]">
+              <div className="flex items-center justify-between gap-3 border-b border-border/50 pb-5">
+                <div className="min-w-0">
+                  <h2 id="mobile-navigation-title" className="text-xl font-extrabold tracking-tight text-foreground">
                     PassAm Menu
                   </h2>
-                  {userState?.isDemo && (
-                    <span className="text-[8px] uppercase font-bold bg-primary/25 text-primary border border-primary/30 px-1.5 py-0.5 rounded-full">
-                      Demo
-                    </span>
-                  )}
+                  <p className="mt-1 text-sm text-muted-foreground">Your learning space</p>
                 </div>
-                <button 
+                <button
+                  ref={drawerCloseRef}
+                  type="button"
+                  aria-label="Close navigation menu"
                   onClick={() => setMobileDrawerOpen(false)}
-                  className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-foreground/5 rounded-lg transition-colors cursor-pointer"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
                 >
-                  <X size={18} />
+                  <X size={21} />
                 </button>
               </div>
-              
-              {/* Navigation Links */}
-              <nav className="mt-6 space-y-2">
+
+              {userState && (
+                <div className="mt-5 flex items-center gap-3 rounded-2xl border border-border/50 bg-card/70 p-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-sm font-bold text-primary">
+                    {initials}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-foreground">{userState.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">{userState.email}</p>
+                  </div>
+                </div>
+              )}
+
+              <nav aria-label="Main navigation" className="mt-5 flex-1 space-y-1 overflow-y-auto">
                 {navItems.map((item) => {
                   const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
                   const Icon = item.icon;
-                  
+
                   return (
                     <Link
                       key={item.name}
                       href={item.href}
                       onClick={() => setMobileDrawerOpen(false)}
-                      className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-300 relative group overflow-hidden ${
-                        isActive 
-                          ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20 glow-primary" 
-                          : "text-foreground/80 hover:bg-foreground/5 hover:text-foreground"
+                      aria-current={isActive ? "page" : undefined}
+                      className={`flex min-h-12 items-center gap-3 rounded-xl px-4 py-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        isActive
+                          ? "bg-primary/12 text-primary"
+                          : "text-foreground hover:bg-foreground/5"
                       }`}
                     >
-                      <Icon size={18} className={isActive ? "text-primary-foreground" : "text-primary/70"} />
-                      <span className="font-semibold text-sm">{item.name}</span>
+                      <Icon size={20} className={isActive ? "text-primary" : "text-muted-foreground"} />
+                      <span className="text-base font-semibold">{item.name}</span>
+                      {isActive && <span className="ml-auto h-2 w-2 rounded-full bg-primary" />}
                     </Link>
                   );
                 })}
               </nav>
-            </div>
-            
-            {/* User Info & System Health */}
-            <div className="space-y-4">
-              {userState && (
-                <div className="p-3 rounded-2xl glass border border-border/30 flex items-center gap-3">
-                  <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xs glow-primary">
-                    {initials}
-                  </div>
-                  <div className="overflow-hidden flex-1">
-                    <h4 className="font-bold text-xs truncate">{userState.name}</h4>
-                    <p className="text-[10px] text-muted-foreground truncate">{userState.email}</p>
-                  </div>
-                </div>
-              )}
-              
-              <div className="pt-4 border-t border-border/30 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Connection</span>
-                <div className="flex items-center gap-1.5">
-                  <span className={`text-[10px] font-bold ${isOnline ? "text-green-500" : "text-amber-400"}`}>
-                    {isOnline ? "Online" : "Offline"}
-                  </span>
-                  <div className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 8px rgba(34, 197, 94, 0.4)' : 'none' }}></div>
-                </div>
+
+              <div className="mt-4 flex items-center justify-between border-t border-border/50 pt-4 pb-[env(safe-area-inset-bottom)]">
+                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Connection</span>
+                <span className={`flex items-center gap-2 text-sm font-bold ${isOnline ? "text-green-500" : "text-amber-500"}`}>
+                  <span className={`h-2.5 w-2.5 rounded-full ${isOnline ? "bg-green-500" : "bg-amber-400"}`} />
+                  {isOnline ? "Online" : "Offline"}
+                </span>
               </div>
             </div>
           </div>
@@ -337,10 +387,10 @@ export function Navigation() {
         </div>
       </aside>
 
-      {/* Mobile Bottom Navigation (Preserved and fully supported) */}
-      <nav className="md:hidden fixed bottom-0 left-0 w-full glass border-t border-border/30 z-30 pb-safe">
-        <div className="flex justify-around items-center h-16 px-2">
-          {navItems.filter((item) => item.mobile).map((item) => {
+      {/* Keep frequent destinations on the bottom bar and move the full list into the drawer. */}
+      <nav aria-label="Quick navigation" className="mobile-bottom-nav md:hidden fixed bottom-0 left-0 z-30 w-full border-t border-border/60 bg-background/95 backdrop-blur-xl">
+        <div className="flex h-[4.25rem] items-stretch justify-around px-2">
+          {mobilePrimaryItems.map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
             const Icon = item.icon;
             
@@ -348,27 +398,30 @@ export function Navigation() {
               <Link
                 key={item.name}
                 href={item.href}
-                className="flex flex-col items-center justify-center w-full h-full space-y-1 relative group"
+                aria-current={isActive ? "page" : undefined}
+                aria-label={item.name}
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  isActive ? "text-primary" : "text-muted-foreground"
+                }`}
               >
-                {isActive && (
-                  <span className="absolute -top-3 w-10 h-1 bg-primary rounded-b-full shadow-[0_0_8px_rgba(79,70,229,0.5)]"></span>
-                )}
-                <div className={`p-1.5 rounded-xl transition-all duration-300 ${isActive ? 'bg-primary/10' : ''}`}>
-                  <Icon 
-                    size={20} 
-                    className={`transition-all duration-300 ${
-                      isActive ? "text-primary scale-110" : "text-foreground/60 group-hover:text-foreground/80"
-                    }`} 
-                  />
-                </div>
-                <span className={`text-[10px] font-bold transition-colors duration-300 ${
-                  isActive ? "text-primary" : "text-foreground/60"
-                }`}>
-                  {item.name}
+                <Icon size={21} aria-hidden="true" />
+                <span className="text-[10px] font-semibold leading-tight">
+                  {item.name === "Study Hub" ? "Study" : item.name === "Assessments" ? "Practice" : item.name}
                 </span>
               </Link>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            aria-label="Open all navigation"
+            aria-expanded={mobileDrawerOpen}
+            aria-controls="mobile-navigation-drawer"
+            className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+          >
+            <MoreHorizontal size={22} aria-hidden="true" />
+            <span className="text-xs font-semibold leading-tight">More</span>
+          </button>
         </div>
       </nav>
     </>

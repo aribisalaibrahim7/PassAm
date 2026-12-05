@@ -49,6 +49,28 @@ body {
   overflow-x: hidden;
 }
 
+@media (max-width: 640px) {
+  :root {
+    --text-xs: 0.875rem;
+    --text-sm: 1rem;
+  }
+
+  .text-\[8px\],
+  .text-\[9px\],
+  .text-\[10px\] {
+    font-size: 0.75rem !important;
+  }
+
+  .text-\[11px\],
+  .text-\[12px\] {
+    font-size: 0.8125rem !important;
+  }
+
+  .mobile-bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
 /* Masterclass Glassmorphism utilities */
 .glass {
   background: rgba(255, 255, 255, 0.45);

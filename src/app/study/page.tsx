@@ -73,6 +73,22 @@ export default function StudyHub() {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  useEffect(() => {
+    if (!sidebarOpen || window.matchMedia("(min-width: 768px)").matches) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sidebarOpen]);
+
   // File
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attachedFile, setAttachedFile] = useState<{ name: string; type: string; size: string; content: string } | null>(null);
@@ -194,7 +210,10 @@ export default function StudyHub() {
   };
 
   const switchSession = (id: string) => {
-    if (!isStreaming) setActiveId(id);
+    if (!isStreaming) {
+      setActiveId(id);
+      if (window.innerWidth < 768) setSidebarOpen(false);
+    }
   };
 
   const deleteSession = async (id: string) => {
@@ -441,36 +460,42 @@ export default function StudyHub() {
 
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
-    <div className="flex h-[calc(100dvh-8rem)] md:h-[calc(100dvh-2rem)] overflow-hidden w-full">
+    <div className="flex h-[calc(100dvh-9rem)] overflow-hidden w-full md:h-[calc(100dvh-2rem)]">
 
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
-        <div 
-          className="md:hidden fixed inset-0 z-30 bg-background/60 backdrop-blur-sm transition-opacity duration-300"
+        <button
+          type="button"
+          aria-label="Close chat history"
           onClick={() => setSidebarOpen(false)}
+          className="md:hidden fixed inset-x-0 top-16 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 bg-background/70 backdrop-blur-sm"
         />
       )}
 
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
       <aside 
+        id="chat-history-drawer"
+        aria-label="Chat history"
         className={`
-          ${sidebarOpen ? "w-64 border-r border-border/50" : "w-0 border-r-0"} 
-          fixed md:static inset-y-16 md:inset-y-0 left-0 z-35 
+          ${sidebarOpen ? "w-72 border-r border-border/50" : "w-0 border-r-0"}
+          fixed top-16 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:static md:inset-y-0 left-0 z-50 md:z-auto
           shrink-0 transition-all duration-300 overflow-hidden 
           flex flex-col bg-card/95 md:bg-card/50 backdrop-blur-md md:backdrop-blur-sm
+          shadow-2xl md:shadow-none
         `}
       >
         {/* Sidebar header */}
         <div className="p-4 border-b border-border/40 flex items-center justify-between shrink-0">
-          <span className="font-black text-sm text-foreground flex items-center gap-1.5">
-            <MessageSquare size={14} className="text-primary" /> Chats
+          <span className="font-black text-base text-foreground flex items-center gap-2">
+            <MessageSquare size={18} className="text-primary" /> Chats
           </span>
           <button
             onClick={createNewChat}
-            className="p-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg transition-colors cursor-pointer"
+            aria-label="Start a new chat"
+            className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
             title="New Chat"
           >
-            <Plus size={14} />
+            <Plus size={19} />
           </button>
         </div>
 
@@ -484,12 +509,7 @@ export default function StudyHub() {
           {sessions.map(s => (
             <div
               key={s.id}
-              onClick={() => switchSession(s.id)}
-              className={`group relative w-full text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer ${
-                s.id === activeId
-                  ? "bg-primary/15 border border-primary/30 text-foreground"
-                  : "hover:bg-foreground/5 text-muted-foreground hover:text-foreground border border-transparent"
-              }`}
+              className="group relative w-full"
             >
               {renamingId === s.id ? (
                 <input
@@ -498,32 +518,45 @@ export default function StudyHub() {
                   onChange={e => setRenameValue(e.target.value)}
                   onBlur={commitRename}
                   onKeyDown={e => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") setRenamingId(null); }}
-                  onClick={e => e.stopPropagation()}
-                  className="w-full bg-background border border-primary/40 rounded-lg px-2 py-0.5 text-base md:text-xs font-bold focus:outline-none text-foreground"
+                  className="w-full bg-background border border-primary/40 rounded-xl px-3 py-3 text-base font-bold focus:outline-none text-foreground"
                 />
               ) : (
-                <>
-                  <p className="text-xs font-bold truncate pr-10">{s.title}</p>
-                  <p className="text-[10px] text-muted-foreground mt-0.5">{fmtTime(s.updatedAt)}</p>
-
-                  {/* Action buttons — visible on hover */}
-                  <div className="absolute right-2 top-1/2 -translate-y-1/2 hidden group-hover:flex gap-1">
-                    <button
-                      onClick={e => { e.stopPropagation(); startRename(s); }}
-                      className="p-1 rounded-md hover:bg-foreground/10 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                      title="Rename"
-                    >
-                      <Pencil size={11} />
-                    </button>
-                    <button
-                      onClick={e => { e.stopPropagation(); deleteSession(s.id); }}
-                      className="p-1 rounded-md hover:bg-rose-500/15 text-muted-foreground hover:text-rose-400 transition-colors cursor-pointer"
-                      title="Delete"
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
-                </>
+                <button
+                  type="button"
+                  onClick={() => switchSession(s.id)}
+                  disabled={isStreaming}
+                  aria-current={s.id === activeId ? "page" : undefined}
+                  className={`w-full rounded-xl border px-3 py-3 pr-[4.5rem] text-left transition-colors disabled:cursor-not-allowed ${
+                    s.id === activeId
+                      ? "border-primary/30 bg-primary/15 text-foreground"
+                      : "border-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
+                  }`}
+                >
+                  <span className="block truncate text-sm font-bold">{s.title}</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">{fmtTime(s.updatedAt)}</span>
+                </button>
+              )}
+              {renamingId !== s.id && (
+                <div className="absolute right-2 top-1/2 flex -translate-y-1/2 gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={() => startRename(s)}
+                    aria-label={`Rename ${s.title}`}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground cursor-pointer"
+                    title="Rename"
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteSession(s.id)}
+                    aria-label={`Delete ${s.title}`}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-rose-500/15 hover:text-rose-400 cursor-pointer"
+                    title="Delete"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
               )}
             </div>
           ))}
@@ -545,15 +578,18 @@ export default function StudyHub() {
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setSidebarOpen(o => !o)}
-              className="p-2 text-muted-foreground hover:text-foreground rounded-xl hover:bg-foreground/5 transition-colors cursor-pointer shrink-0"
-              title={sidebarOpen ? "Hide panel" : "Show panel"}
+              aria-expanded={sidebarOpen}
+              aria-controls="chat-history-drawer"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              title={sidebarOpen ? "Close chat history" : "Open chat history"}
+              aria-label={sidebarOpen ? "Close chat history" : "Open chat history"}
             >
-              <Menu size={18} />
+              <Menu size={21} />
             </button>
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-sm md:text-lg font-black truncate max-w-[120px] sm:max-w-[200px] md:max-w-none">
+                <h1 className="text-base md:text-lg font-black truncate max-w-[120px] sm:max-w-[200px] md:max-w-none">
                   {activeSession?.title || "Study Hub"}
                 </h1>
                 {userProfile && (
@@ -590,7 +626,7 @@ export default function StudyHub() {
             shouldAutoScrollRef.current =
               element.scrollHeight - element.scrollTop - element.clientHeight < 96;
           }}
-          className="flex-1 overflow-y-auto py-5 space-y-5 scrollbar-hide pr-1"
+          className="flex-1 overflow-y-auto py-4 md:py-5 space-y-4 md:space-y-5 scrollbar-hide pr-1"
           aria-label="Study chat messages"
         >
           {activeSession?.messages.map(msg => {
@@ -687,7 +723,8 @@ export default function StudyHub() {
             <input type="file" ref={fileInputRef} onChange={handleFileChange}
               accept=".txt,.md,.csv,.json,.log,text/*" className="hidden" />
             <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}
-              className="p-2.5 text-muted-foreground hover:text-foreground rounded-full hover:bg-foreground/5 cursor-pointer shrink-0 transition-colors">
+              aria-label="Attach a study note"
+              className="flex h-11 w-11 items-center justify-center text-muted-foreground hover:text-foreground rounded-full hover:bg-foreground/5 cursor-pointer shrink-0 transition-colors disabled:opacity-50">
               {isUploading ? <Loader2 size={18} className="animate-spin text-primary" />
                 : uploadSuccess ? <Check size={18} className="text-green-400" />
                 : <Paperclip size={18} />}

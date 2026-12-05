@@ -179,7 +179,7 @@ export default function TakeQuizPage() {
 
   if (loading) {
     return (
-      <div className="p-8 flex items-center justify-center min-h-[60vh] text-sm text-muted-foreground gap-2">
+      <div className="p-4 sm:p-8 flex items-center justify-center min-h-[60vh] text-sm text-muted-foreground gap-2">
         <Loader2 size={18} className="animate-spin text-primary" /> Loading quiz from device…
       </div>
     );
@@ -187,7 +187,7 @@ export default function TakeQuizPage() {
 
   if (errorMsg || !pack || !attempt) {
     return (
-      <div className="p-6 md:p-8 max-w-xl mx-auto">
+      <div className="p-4 sm:p-6 md:p-8 max-w-xl mx-auto">
         <div className="glass p-8 rounded-3xl border border-border/60 text-center space-y-4">
           <p className="text-sm font-bold text-rose-400">{errorMsg ?? "Quiz unavailable."}</p>
           <Link
@@ -202,7 +202,7 @@ export default function TakeQuizPage() {
   }
 
   return (
-    <div className="p-6 md:p-8 max-w-4xl mx-auto space-y-6 animate-in fade-in duration-300">
+    <div className="p-4 sm:p-6 md:p-8 max-w-4xl mx-auto space-y-5 md:space-y-6 animate-in fade-in duration-300">
       <div className="glass p-5 rounded-3xl border border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
