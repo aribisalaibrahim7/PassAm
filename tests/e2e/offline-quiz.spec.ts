@@ -7,7 +7,7 @@ test("offline quiz completion, reload persistence, and reconnect sync", async ({
   // 1. Enter Demo Mode via /login
   await page.goto("/login");
   await page.getByRole("button", { name: /Instant One-Tap Demo Login/i }).click();
-  await page.waitForURL("**/dashboard", { timeout: 15_000 });
+  await page.waitForURL("**/dashboard", { timeout: 15_000, waitUntil: "load" });
 
   // 2. Seed a realistic downloaded practice pack in IndexedDB (mirrors downloading while online)
   await page.goto("/quizzes");
@@ -125,13 +125,30 @@ test("offline quiz completion, reload persistence, and reconnect sync", async ({
     "true"
   );
 
+  // Close the tab completely and reopen /take while offline to verify session/app restart durability
+  await page.close();
+  const reopenedPage = await context.newPage();
+  await reopenedPage.goto("/take?quiz=e2e-offline-pack-1", { waitUntil: "load" });
+  await expect(reopenedPage.getByText("Offline mode · Saved packs available")).toBeVisible();
+  await expect(reopenedPage.getByText("Which algorithm suffers from the convoy effect?")).toBeVisible();
+  await expect(reopenedPage.getByRole("button", { name: /b\.\s*FCFS/i })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+
   await Promise.all([
-    page.waitForURL("**/results?attempt=*", { waitUntil: "commit" }),
-    page.getByRole("button", { name: /Submit Quiz/i }).click(),
+    reopenedPage.waitForURL("**/results?attempt=*", { waitUntil: "commit" }),
+    reopenedPage.getByRole("button", { name: /Submit Quiz/i }).click(),
   ]);
-  await expect(page.getByText("1/1")).toBeVisible();
-  await expect(page.getByText("100%")).toBeVisible();
+  await expect(reopenedPage.getByText("1/1")).toBeVisible();
+  await expect(reopenedPage.getByText("100%")).toBeVisible();
+  await expect(
+    reopenedPage.getByText(/Saved on device · Will sync automatically/i)
+  ).toBeVisible();
 
   // 4. Restore connectivity cleanly
   await context.setOffline(false);
+  await expect(reopenedPage.getByText("Offline", { exact: true })).toBeHidden({
+    timeout: 10_000,
+  });
 });

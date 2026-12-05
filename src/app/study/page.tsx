@@ -16,6 +16,7 @@ import {
   BrainCircuit, Sparkles, StopCircle, Trash2, Plus, Menu,
   Pencil, MessageSquare,
 } from "lucide-react";
+import { AIResponseContent } from "@/components/ai-response-content";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type ChatMessage = OfflineChatMessage;
@@ -84,7 +85,8 @@ export default function StudyHub() {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const shouldAutoScrollRef = useRef(true);
 
   // ── Active session helper ─────────────────────────────────────────────────
   const activeSession = sessions.find(s => s.id === activeId) ?? null;
@@ -167,8 +169,20 @@ export default function StudyHub() {
     })();
   }, []);
 
-  // Auto-scroll
-  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [activeSession?.messages]);
+  // Keep the newest response in view without pulling readers away from older messages.
+  useEffect(() => {
+    shouldAutoScrollRef.current = true;
+  }, [activeId]);
+
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container || !shouldAutoScrollRef.current) return;
+    if (isStreaming) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+    }
+  }, [activeSession?.messages, isStreaming]);
 
   // ── Session CRUD ──────────────────────────────────────────────────────────
   const createNewChat = () => {
@@ -423,24 +437,6 @@ export default function StudyHub() {
   };
   const stopRecording = () => { mediaRecorderRef.current?.stop(); setIsRecording(false); };
 
-  // ── Markdown renderer ─────────────────────────────────────────────────────
-  const bold = (t: string) => t.split(/(\*\*.*?\*\*)/g).map((s, i) =>
-    s.startsWith("**") && s.endsWith("**")
-      ? <strong key={i} className="text-primary font-extrabold bg-primary/5 px-1 rounded">{s.slice(2, -2)}</strong>
-      : <span key={i}>{s}</span>
-  );
-
-  const renderMd = (raw: string) => raw.split("\n").map((line, i) => {
-    if (line.startsWith("### ")) return <p key={i} className="font-extrabold text-primary text-sm mt-3 mb-0.5">{bold(line.slice(4))}</p>;
-    if (line.startsWith("## ")) return <p key={i} className="font-extrabold text-base mt-3 mb-0.5">{bold(line.slice(3))}</p>;
-    if (line.startsWith("- ") || line.startsWith("* "))
-      return <span key={i} className="flex gap-2 items-start py-0.5"><span className="text-accent shrink-0">⚡</span><span className="text-sm font-medium">{bold(line.slice(2))}</span></span>;
-    const nm = line.match(/^(\d+)\.\s(.*)/);
-    if (nm) return <span key={i} className="flex gap-2 items-start py-0.5"><span className="text-primary font-black text-xs shrink-0">{nm[1]}.</span><span className="text-sm font-medium">{bold(nm[2])}</span></span>;
-    if (!line.trim()) return <div key={i} className="h-1.5" />;
-    return <p key={i} className="text-sm font-medium leading-relaxed">{bold(line)}</p>;
-  });
-
   const fmtTime = (ts: number) => new Date(ts).toLocaleDateString("en-NG", { month: "short", day: "numeric" });
 
   // ─── Render ───────────────────────────────────────────────────────────────
@@ -587,41 +583,76 @@ export default function StudyHub() {
         </div>
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto py-4 space-y-4 scrollbar-hide pr-1">
-          {activeSession?.messages.map(msg => (
-            <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-              {msg.role === "assistant" && (
-                <div className="w-7 h-7 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary mr-2 mt-1 shrink-0">
-                  <BrainCircuit size={12} />
+        <div
+          ref={messagesContainerRef}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            shouldAutoScrollRef.current =
+              element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+          }}
+          className="flex-1 overflow-y-auto py-5 space-y-5 scrollbar-hide pr-1"
+          aria-label="Study chat messages"
+        >
+          {activeSession?.messages.map(msg => {
+            const isLiveResponse =
+              isStreaming &&
+              msg.role === "assistant" &&
+              msg.id === activeSession.messages[activeSession.messages.length - 1]?.id;
+
+            return (
+              <div key={msg.id} className={`flex w-full gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+                {msg.role === "assistant" && (
+                  <div className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-primary/20 bg-gradient-to-br from-primary/15 to-accent/10 text-primary shadow-sm">
+                    <BrainCircuit size={16} />
+                  </div>
+                )}
+                <div className={`min-w-0 ${
+                  msg.role === "user"
+                    ? "max-w-[90%] rounded-3xl rounded-br-md border border-primary/25 bg-primary px-4 py-3 text-primary-foreground shadow-lg shadow-primary/10 md:max-w-[76%] md:px-5 md:py-4"
+                    : "w-full max-w-3xl rounded-3xl rounded-bl-md border border-border/70 bg-card/80 px-4 py-4 shadow-sm backdrop-blur-md md:px-6 md:py-5"
+                }`}>
+                  {msg.role === "assistant" && (
+                    <div className="mb-3 flex items-center justify-between gap-3 border-b border-border/50 pb-2.5">
+                      <span className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-primary">
+                        PassAm Study Tutor
+                      </span>
+                      {isLiveResponse ? (
+                        <span role="status" className="flex items-center gap-1.5 text-[10px] font-bold text-accent">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                          Writing response
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-muted-foreground">Study answer</span>
+                      )}
+                    </div>
+                  )}
+                  {msg.role === "assistant" && msg.content === "" ? (
+                    <div role="status" className="study-chat-loader flex items-center gap-3 py-1 text-sm text-muted-foreground">
+                      <span className="flex items-center gap-1" aria-hidden="true">
+                        {[0, 140, 280].map((delay) => (
+                          <span
+                            key={delay}
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary/70"
+                            style={{ animationDelay: `${delay}ms` }}
+                          />
+                        ))}
+                      </span>
+                      <span>Thinking through your question…</span>
+                    </div>
+                  ) : msg.role === "assistant" ? (
+                    <AIResponseContent content={msg.content} isStreaming={isLiveResponse} />
+                  ) : (
+                    <p className="whitespace-pre-wrap text-sm font-semibold leading-relaxed">{msg.content}</p>
+                  )}
+                  {msg.id !== "welcome-1" && (
+                    <p className={`mt-3 text-[10px] font-medium ${msg.role === "user" ? "text-primary-foreground/65" : "text-muted-foreground/70"}`}>
+                      {new Date(msg.timestamp).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}
+                    </p>
+                  )}
                 </div>
-              )}
-              <div className={`max-w-[90%] md:max-w-[72%] rounded-3xl px-4 py-3 md:px-5 md:py-4 ${
-                msg.role === "user"
-                  ? "bg-primary text-primary-foreground rounded-br-sm shadow-lg shadow-primary/10 border border-primary/20"
-                  : "glass rounded-bl-sm border border-border/60"
-              }`}>
-                {msg.role === "assistant" && msg.content === "" ? (
-                  <div className="flex gap-1.5 py-1">
-                    {[0, 150, 300].map(d => (
-                      <span key={d} className="w-1.5 h-1.5 rounded-full bg-primary/60 animate-bounce" style={{ animationDelay: `${d}ms` }} />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="leading-relaxed space-y-0.5">
-                    {msg.role === "assistant"
-                      ? renderMd(msg.content)
-                      : <p className="text-sm font-semibold whitespace-pre-wrap">{msg.content}</p>}
-                  </div>
-                )}
-                {msg.id !== "welcome-1" && (
-                  <p className="text-[9px] mt-1.5 opacity-40 font-medium">
-                    {new Date(msg.timestamp).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}
-                  </p>
-                )}
               </div>
-            </div>
-          ))}
-          <div ref={messagesEndRef} />
+            );
+          })}
         </div>
 
         {/* Attachment preview */}

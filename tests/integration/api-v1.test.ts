@@ -97,6 +97,7 @@ describe("/api/v1 route handler contracts", () => {
       })
     );
     expect(res1.status).toBe(201);
+    const json1 = await res1.json();
 
     mockRpc.mockResolvedValueOnce({
       data: { attempt_id: "att-1", duplicate: true, score: 1, total: 1 },
@@ -110,7 +111,11 @@ describe("/api/v1 route handler contracts", () => {
       })
     );
     expect(res2.status).toBe(200);
-    expect((await res2.json()).duplicate).toBe(true);
+    const json2 = await res2.json();
+    expect(json2.duplicate).toBe(true);
+    expect(json2.attempt_id).toBe(json1.attempt_id);
+    expect(json2.score).toBe(json1.score);
+    expect(json2.total).toBe(json1.total);
   });
 
   it("handles mixed batch attempt outcomes (created, duplicate, rejected)", async () => {

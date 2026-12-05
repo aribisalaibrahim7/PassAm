@@ -687,88 +687,111 @@ export default function Assessments() {
 
       {/* A. Live Immersive Dedicated Flashcard study Page Modal */}
       {activeFlashcardDeck && (
-        <div className="glass p-6 md:p-8 rounded-3xl border border-orange-500/30 bg-orange-500/5 space-y-6 relative overflow-hidden animate-in slide-in-from-top-4 duration-300 max-w-2xl mx-auto">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-orange-500/5 rounded-full blur-3xl pointer-events-none" />
+        <div className="relative mx-auto max-w-3xl space-y-6 overflow-hidden rounded-[2rem] border border-orange-500/25 bg-gradient-to-br from-orange-500/[0.07] via-card to-primary/[0.04] p-4 shadow-xl shadow-orange-500/[0.06] animate-in slide-in-from-top-4 duration-300 sm:p-7">
+          <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-orange-500/[0.08] blur-3xl" />
           
-          <div className="flex justify-between items-center pb-4 border-b border-border/20">
+          <div className="relative flex items-center justify-between gap-4 border-b border-border/50 pb-4">
             <div className="flex items-center gap-3">
-              <Flame className="text-orange-400 animate-pulse fill-orange-400" size={24} />
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-orange-500/20 bg-orange-500/10 text-orange-500">
+                <Flame className="fill-orange-400" size={21} />
+              </div>
               <div>
-                <h2 className="text-base md:text-lg font-black tracking-tight text-foreground">Active Recall: {activeFlashcardDeck.topic}</h2>
-                <span className="text-[9px] uppercase font-black text-orange-400 bg-orange-500/10 border border-orange-500/20 px-2.5 py-0.5 rounded mt-1 inline-block">
-                  Flashcard deck
+                <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-orange-500">Active recall</p>
+                <h2 className="mt-0.5 text-base font-black tracking-tight text-foreground md:text-lg">
+                  {activeFlashcardDeck.topic}
+                </h2>
+                <span className="mt-1 inline-block text-xs font-medium text-muted-foreground">
+                  Your flashcard study deck
                 </span>
               </div>
             </div>
 
             <button 
               onClick={() => setActiveFlashcardDeck(null)}
-              className="p-2 text-muted-foreground hover:text-foreground rounded-full hover:bg-foreground/5 transition-colors cursor-pointer"
+              aria-label="Close flashcard deck"
+              className="shrink-0 rounded-xl p-2 text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
             >
               <X size={20} />
             </button>
           </div>
 
-          {/* Smooth linear progress slider representing complete reviewed cards */}
-          <div className="space-y-1.5">
-            <div className="flex justify-between text-[10px] font-bold text-muted-foreground uppercase">
-              <span>Progress Bar</span>
-              <span>Card {activeCardIndex + 1} of {activeFlashcardDeck.cards.length} ({Math.round(((activeCardIndex + 1) / activeFlashcardDeck.cards.length) * 100)}%)</span>
+          <div className="relative space-y-2">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="font-bold text-foreground">Deck progress</span>
+              <span className="font-semibold tabular-nums text-muted-foreground">
+                Card {activeCardIndex + 1} of {activeFlashcardDeck.cards.length}
+              </span>
             </div>
-            <div className="w-full bg-foreground/10 h-1.5 rounded-full overflow-hidden">
+            <div
+              role="progressbar"
+              aria-label="Flashcard deck progress"
+              aria-valuemin={1}
+              aria-valuemax={activeFlashcardDeck.cards.length}
+              aria-valuenow={activeCardIndex + 1}
+              aria-valuetext={`Card ${activeCardIndex + 1} of ${activeFlashcardDeck.cards.length}`}
+              className="h-2 w-full overflow-hidden rounded-full bg-foreground/10"
+            >
               <div 
                 style={{ width: `${((activeCardIndex + 1) / activeFlashcardDeck.cards.length) * 100}%` }} 
-                className="bg-orange-500 h-full rounded-full transition-all duration-300 shadow shadow-orange-500/20" 
+                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 shadow shadow-orange-500/20 transition-all duration-500"
               />
             </div>
           </div>
 
-          {/* centered conflict-free responsive 3D Flip Card Container */}
-          <div className="flex flex-col items-center justify-center py-4">
-            <div 
-              className="w-full max-w-md aspect-[1.5] perspective-1000 cursor-pointer select-none relative group"
+          <div className="flex flex-col items-center justify-center py-1">
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={isFlipped}
+              aria-label={isFlipped ? "Show flashcard question" : "Show flashcard answer"}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setIsFlipped((flipped) => !flipped);
+                }
+              }}
               onClick={() => setIsFlipped(!isFlipped)}
+              className="flashcard-scene group h-[21rem] w-full max-w-2xl cursor-pointer select-none rounded-3xl outline-none focus-visible:ring-4 focus-visible:ring-primary/30 sm:h-[24rem]"
             >
-              <div className={`w-full h-full relative preserve-3d transition-transform duration-700 ease-in-out ${isFlipped ? 'rotate-y-180' : ''}`}>
+              <div className={`flashcard-inner ${isFlipped ? "is-flipped" : ""}`}>
                 
-                {/* Side A: Question (Front side) */}
-                <div className="absolute inset-0 backface-hidden bg-background border-2 border-primary/20 rounded-3xl p-6 flex flex-col items-center justify-center text-center shadow-2xl overflow-y-auto scrollbar-hide">
-                  <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-40 pointer-events-none" />
-                  <span className="absolute top-4 left-4 text-[8px] font-black uppercase tracking-widest text-primary/60 border border-primary/20 px-2 py-0.5 rounded-full">Question / Term</span>
-                  
-                  <div className="my-auto py-2">
-                    <p className="text-base md:text-lg font-black leading-relaxed text-foreground max-w-sm">
+                <div className="flashcard-face flashcard-face-question scrollbar-hide">
+                  <span className="absolute left-5 top-5 rounded-full border border-primary/20 bg-primary/[0.06] px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-primary">
+                    Question
+                  </span>
+                  <div className="my-auto max-w-xl py-9">
+                    <p className="text-lg font-bold leading-relaxed text-foreground sm:text-2xl">
                       {activeFlashcardDeck.cards[activeCardIndex].front}
                     </p>
                   </div>
-                  
-                  <p className="absolute bottom-4 text-[9px] text-muted-foreground font-extrabold animate-pulse uppercase tracking-wider">Tap Card to Flip & View Correct Answer</p>
+                  <p className="absolute bottom-5 text-xs font-semibold text-muted-foreground">
+                    Select this card to reveal the answer
+                  </p>
                 </div>
 
-                {/* Side B: Correct Answer (Back side) */}
-                <div className="absolute inset-0 backface-hidden rotate-y-180 bg-primary text-primary-foreground rounded-3xl p-6 flex flex-col items-center justify-center text-center shadow-2xl overflow-y-auto scrollbar-hide">
-                  <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-10 pointer-events-none" />
-                  <span className="absolute top-4 left-4 text-[8px] font-black uppercase tracking-widest text-primary-foreground/75 border border-primary-foreground/20 px-2 py-0.5 rounded-full">Correct Answer / Definition</span>
-                  
-                  <div className="my-auto py-4">
-                    <p className="text-xs md:text-sm font-semibold leading-relaxed max-w-sm">
+                <div className="flashcard-face flashcard-face-answer scrollbar-hide">
+                  <span className="absolute left-5 top-5 rounded-full border border-primary-foreground/25 bg-primary-foreground/10 px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-primary-foreground/90">
+                    Answer
+                  </span>
+                  <div className="my-auto max-w-xl py-9">
+                    <p className="whitespace-pre-wrap text-base font-medium leading-relaxed text-primary-foreground sm:text-lg">
                       {activeFlashcardDeck.cards[activeCardIndex].back}
                     </p>
                   </div>
-
-                  <p className="absolute bottom-4 text-[9px] text-primary-foreground/75 font-extrabold uppercase tracking-wider">Tap Card to Flip Back to Question</p>
+                  <p className="absolute bottom-5 text-xs font-semibold text-primary-foreground/75">
+                    Select this card to return to the question
+                  </p>
                 </div>
-
               </div>
             </div>
           </div>
 
-          {/* Interactive controls panel */}
-          <div className="pt-4 border-t border-border/20 flex flex-col sm:flex-row justify-between items-center gap-4">
-            <div className="flex gap-2.5 w-full sm:w-auto">
+          <div className="relative flex flex-col items-center justify-between gap-4 border-t border-border/50 pt-5 sm:flex-row">
+            <div className="flex w-full gap-2.5 sm:w-auto">
               <button 
                 onClick={prevCard}
-                className="flex-1 sm:flex-none glass border border-border p-3 rounded-2xl hover:bg-foreground/5 transition-colors flex items-center justify-center cursor-pointer"
+                aria-label="Previous flashcard"
+                className="flex flex-1 items-center justify-center rounded-2xl border border-border bg-card/70 p-3 transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex-none cursor-pointer"
                 title="Previous Card"
               >
                 <ChevronLeft size={18} />
@@ -776,10 +799,11 @@ export default function Assessments() {
               
               <button
                 onClick={() => toggleMasterCard(activeCardIndex)}
+                aria-pressed={Boolean(masteredCardsMap[activeCardIndex])}
                 className={`flex-1 sm:flex-none px-6 py-3 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   masteredCardsMap[activeCardIndex] 
-                    ? "bg-green-500/20 text-green-400 border border-green-500" 
-                    : "glass border-border text-muted-foreground hover:text-foreground"
+                    ? "bg-green-500/15 text-green-600 border border-green-500/50 dark:text-green-400"
+                    : "border border-border bg-card/70 text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <Check size={14} /> {masteredCardsMap[activeCardIndex] ? "Mastered" : "Mark Mastered"}
@@ -787,7 +811,8 @@ export default function Assessments() {
 
               <button 
                 onClick={nextCard}
-                className="flex-1 sm:flex-none glass border border-border p-3 rounded-2xl hover:bg-foreground/5 transition-colors flex items-center justify-center cursor-pointer"
+                aria-label="Next flashcard"
+                className="flex flex-1 items-center justify-center rounded-2xl border border-border bg-card/70 p-3 transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex-none cursor-pointer"
                 title="Next Card"
               >
                 <ChevronRight size={18} />
@@ -796,7 +821,7 @@ export default function Assessments() {
 
             <button
               onClick={submitFlashcardsDeckReview}
-              className="w-full sm:w-auto bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs uppercase tracking-widest px-8 py-3.5 rounded-2xl shadow-lg shadow-orange-500/25 active:scale-95 transition-all cursor-pointer"
+              className="w-full rounded-2xl bg-orange-500 px-7 py-3.5 text-xs font-extrabold uppercase tracking-[0.12em] text-white shadow-lg shadow-orange-500/20 transition-all hover:bg-orange-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 active:scale-[0.98] sm:w-auto cursor-pointer"
             >
               Finish Deck Review
             </button>
@@ -1136,6 +1161,40 @@ export default function Assessments() {
               <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 font-semibold text-xs rounded-2xl flex items-center gap-2">
                 <AlertTriangle size={15} className="shrink-0" />
                 <span>{generationError}</span>
+              </div>
+            )}
+
+            {isGenerating && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="ai-generation-status relative overflow-hidden rounded-2xl border border-primary/20 bg-background/70 p-4 shadow-sm"
+              >
+                <div className="absolute inset-x-0 top-0 h-1 overflow-hidden bg-primary/10">
+                  <div className="h-full w-1/3 animate-[shimmer_1.8s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-primary to-transparent" />
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <Loader2 size={19} className="animate-spin" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-foreground">
+                      Preparing your {format === "Flashcards" ? "flashcard deck" : `${format.toLowerCase()} questions`}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      Tailoring the material to <span className="font-semibold text-foreground">{topic.trim()}</span>. This may take a moment.
+                    </p>
+                  </div>
+                </div>
+                <div aria-hidden="true" className="mt-4 grid grid-cols-3 gap-2">
+                  {[0, 1, 2].map((item) => (
+                    <div key={item} className="rounded-xl border border-border/60 bg-card/70 p-2.5">
+                      <div className="shimmer h-2 w-1/2 rounded-full opacity-60" />
+                      <div className="shimmer mt-2 h-2 w-full rounded-full opacity-40" />
+                      <div className="shimmer mt-1.5 h-2 w-3/4 rounded-full opacity-30" />
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

@@ -62,11 +62,17 @@ begin
     '40000000-0000-4000-8000-000000000002',
     now() - interval '5 minutes',
     now(),
-    '[{"question_id":"50000000-0000-4000-8000-000000000005","selected_option":1,"time_spent_ms":5000}]'::jsonb
+    '[{"question_id":"50000000-0000-4000-8000-000000000005","selected_option":0,"time_spent_ms":5000}]'::jsonb
   );
 
   if coalesce((v_res2->>'duplicate')::boolean, false) <> true then
     raise exception 'Expected retry submission duplicate=true, got %', v_res2;
+  end if;
+
+  if (v_res2->>'attempt_id') <> (v_res1->>'attempt_id')
+     or (v_res2->>'score')::integer <> (v_res1->>'score')::integer
+     or (v_res2->>'percentage')::integer <> (v_res1->>'percentage')::integer then
+    raise exception 'Expected retry submission to return original stored score (%), got (%)', v_res1, v_res2;
   end if;
 
   select count(*) into v_row_count

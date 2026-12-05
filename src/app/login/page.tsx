@@ -65,12 +65,8 @@ export default function Login() {
 
     setTimeout(() => {
       setLoading(false);
-      router.push("/dashboard");
-      // Refresh the page context
-      setTimeout(() => {
-        window.location.reload();
-      }, 100);
-    }, 1200);
+      window.location.assign("/dashboard");
+    }, 600);
   };
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -124,11 +120,8 @@ export default function Login() {
         } else {
           setMessage({ text: "Success! Heading to dashboard...", type: "success" });
           setTimeout(() => {
-            router.push("/dashboard");
-            setTimeout(() => {
-              window.location.reload();
-            }, 100);
-          }, 1000);
+            window.location.assign("/dashboard");
+          }, 600);
         }
       } else {
         const { data, error } = await supabase.auth.signUp({
@@ -152,9 +145,8 @@ export default function Login() {
           if (data.session) {
             setMessage({ text: "Account created successfully. Heading to dashboard...", type: "success" });
             setTimeout(() => {
-              router.push("/dashboard");
-              setTimeout(() => window.location.reload(), 100);
-            }, 1000);
+              window.location.assign("/dashboard");
+            }, 600);
           } else {
             setConfirmationEmail(normalizedEmail);
             setMessage({

@@ -30,14 +30,14 @@ const OFFLINE_SHELL_PATHS = new Set([
   "/profile",
 ]);
 
-const serwist = new Serwist({
+const serwist: Serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   precacheOptions: {
-    ignoreURLParametersMatching: [/^quiz$/, /^attempt$/],
+    ignoreURLParametersMatching: [/.*/],
   },
   skipWaiting: true,
   clientsClaim: true,
-  navigationPreload: true,
+  navigationPreload: false,
   runtimeCaching: [
     {
       matcher: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith("/api/"),
@@ -61,6 +61,15 @@ const serwist = new Serwist({
             maxEntries: 32,
             maxAgeSeconds: 30 * 24 * 60 * 60,
           }),
+          {
+            handlerDidError: async ({ request }): Promise<Response | undefined> => {
+              const pathname = new URL(request.url).pathname;
+              return (
+                (await serwist.matchPrecache(pathname)) ??
+                (await serwist.matchPrecache("/offline"))
+              );
+            },
+          },
         ],
       }),
     },

@@ -11,8 +11,8 @@
      - Enqueues the payload into `outbox` keyed by `clientAttemptId`.
 3. **Idempotent Server Scoring (`submit_quiz_attempt`)**
    - `POST /api/v1/quiz-attempts/batch` invokes the `submit_quiz_attempt` Postgres RPC per item.
-   - `quiz_attempts` enforces `UNIQUE (user_id, client_attempt_id)` with `ON CONFLICT DO NOTHING`.
-   - Duplicate retries return `200` with `duplicate: true` and the original stored score, preventing duplicate rows even across simultaneous tabs or flaky connections.
+   - `quiz_attempts` enforces `UNIQUE (user_id, client_attempt_id)` with `INSERT ... ON CONFLICT (user_id, client_attempt_id) DO NOTHING RETURNING id`.
+   - When a duplicate submission occurs (detected by the fast-path lookup or `v_attempt_id IS NULL` after `ON CONFLICT DO NOTHING`), the RPC explicitly queries `quiz_attempts` (`SELECT id, score, COALESCE(total_questions, total), percentage, grade`) and returns HTTP `200` with `duplicate: true` and the previously stored score—never overwriting the original attempt even across simultaneous tabs or flaky connections.
 4. **Resilient Retry & Token Expiry Handling**
    - Sync runs on app mount, `online`, `visibilitychange`, Background Sync (`passam-attempt-sync`), and manual **Sync Now**.
    - On `401`, `sync-engine.ts` attempts a single `supabase.auth.refreshSession()` retry; if refresh fails, queued items remain safely in `outbox` and the UI prompts the user to sign in again.

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("study planner deterministic generation and analytics rendering", async ({ page }) => {
   await page.goto("/login");
   await page.getByRole("button", { name: /Instant One-Tap Demo Login/i }).click();
-  await page.waitForURL("**/dashboard", { timeout: 15_000 });
+  await page.waitForURL("**/dashboard", { timeout: 15_000, waitUntil: "load" });
 
   await page.goto("/study-plan");
   await expect(page.getByRole("heading", { name: /Deterministic Study Planner/i })).toBeVisible();
