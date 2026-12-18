@@ -13,6 +13,8 @@ export interface DemoProfileStorage {
   targetGpa?: string;
   currentGpa?: string;
   gpaScale?: string;
+  timezone?: string;
+  lowDataMode?: boolean;
   studyStreak?: number;
   lastStudyDate?: string;
   cardsMastered?: number;
@@ -266,6 +268,16 @@ export function readNetworkPrefs(): NetworkPrefs {
 
 export function writeNetworkPrefs(prefs: NetworkPrefs): void {
   safeWriteJson(KEYS.networkPrefs, prefs);
+}
+
+export function getEffectiveLowDataMode(): boolean {
+  if (typeof window === "undefined") return false;
+  const profile = readDemoProfileStorage();
+  if (typeof profile.lowDataMode === "boolean") {
+    return profile.lowDataMode;
+  }
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return Boolean(conn?.saveData);
 }
 
 export function getOfflineCacheStats(): {

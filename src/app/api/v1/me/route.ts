@@ -94,6 +94,8 @@ export async function PATCH(req: Request) {
       ...(updates.gpa_scale ? { gpa_scale: updates.gpa_scale } : {}),
       ...(updates.current_gpa ? { current_gpa: updates.current_gpa } : {}),
       ...(updates.target_gpa ? { target_gpa: updates.target_gpa } : {}),
+      ...(updates.timezone ? { timezone: updates.timezone } : {}),
+      ...(updates.low_data_mode !== undefined ? { low_data_mode: updates.low_data_mode } : {}),
       ...(updates.academic_goals ? { academic_goals: updates.academic_goals } : {}),
     },
   });

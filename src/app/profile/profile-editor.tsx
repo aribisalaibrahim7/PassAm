@@ -1,12 +1,25 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { setPassamCookie, buildCookieProfile } from "@/utils/cookies";
 import { EXAM_PREP_TARGETS, SECONDARY_CLASS_LEVELS } from "@/utils/constants";
 import type { UserTrack } from "@/types/database";
-import { mergeDemoProfileStorage } from "@/utils/demo-storage";
+import {
+  getEffectiveLowDataMode,
+  mergeDemoProfileStorage,
+  readDemoProfileStorage,
+} from "@/utils/demo-storage";
 import { Bookmark, Sparkles, Check, Edit2, X } from "lucide-react";
+
+const TIMEZONE_OPTIONS = [
+  "Africa/Lagos",
+  "Africa/Accra",
+  "Africa/Nairobi",
+  "UTC",
+  "Europe/London",
+  "America/New_York",
+];
 
 interface ProfileEditorProps {
   initialName: string;
@@ -18,6 +31,8 @@ interface ProfileEditorProps {
   initialTargetGpa: string;
   initialCurrentGpa: string;
   initialGpaScale: string;
+  initialTimezone: string;
+  initialLowDataMode: boolean;
   isDemo: boolean;
 }
 
@@ -31,6 +46,8 @@ export function ProfileEditor({
   initialTargetGpa,
   initialCurrentGpa,
   initialGpaScale,
+  initialTimezone,
+  initialLowDataMode,
   isDemo,
 }: ProfileEditorProps) {
   const router = useRouter();
@@ -43,8 +60,30 @@ export function ProfileEditor({
   const [targetGpa, setTargetGpa] = useState(initialTargetGpa);
   const [currentGpa, setCurrentGpa] = useState(initialCurrentGpa);
   const [gpaScale, setGpaScale] = useState(initialGpaScale || "5.0");
+  const [timezone, setTimezone] = useState(initialTimezone || "Africa/Lagos");
+  const [lowDataMode, setLowDataMode] = useState(initialLowDataMode);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (isDemo) {
+        const stored = readDemoProfileStorage();
+        if (stored.timezone) setTimezone(stored.timezone);
+        setLowDataMode(getEffectiveLowDataMode());
+      } else if (!initialLowDataMode) {
+        const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+        if (conn?.saveData) {
+          setLowDataMode(true);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, initialLowDataMode]);
 
   const initials = name
     .split(" ")
@@ -81,6 +120,8 @@ export function ProfileEditor({
           targetGpa: finalTargetGpa,
           currentGpa: finalCurrentGpa,
           gpaScale,
+          timezone,
+          lowDataMode,
         };
         mergeDemoProfileStorage(profileData);
         // Cookie stores identity only (abbreviated keys ≈ 150 B) — no runtime metrics
@@ -101,6 +142,8 @@ export function ProfileEditor({
             university,
             class_level: track === "exam_prep" ? classLevel : "",
             target_exam: track === "exam_prep" ? targetExam : "",
+            timezone,
+            low_data_mode: lowDataMode,
             ...(track === "university"
               ? {
                   target_gpa: finalTargetGpa,
@@ -119,6 +162,7 @@ export function ProfileEditor({
           );
         }
 
+        mergeDemoProfileStorage({ timezone, lowDataMode });
         setMessage({ text: "Profile updated successfully!", type: "success" });
         router.refresh();
       }
@@ -322,6 +366,42 @@ export function ProfileEditor({
             </div>
           </div>}
 
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider" htmlFor="edit-timezone">
+                Timezone
+              </label>
+              <select
+                id="edit-timezone"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 transition-colors font-medium text-foreground dark:bg-zinc-900"
+              >
+                {!TIMEZONE_OPTIONS.includes(timezone) && (
+                  <option value={timezone}>{timezone}</option>
+                )}
+                {TIMEZONE_OPTIONS.map((tz) => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between px-4 py-3 bg-foreground/5 border border-border rounded-xl">
+              <div>
+                <p className="text-xs font-bold text-foreground">Low-Data Mode</p>
+                <p className="text-[11px] text-muted-foreground">Concise AI replies &amp; minimal data use</p>
+              </div>
+              <input
+                id="edit-low-data"
+                type="checkbox"
+                checked={lowDataMode}
+                onChange={(e) => setLowDataMode(e.target.checked)}
+                className="h-4 w-4 accent-primary cursor-pointer"
+                aria-label="Low-Data Mode"
+              />
+            </div>
+          </div>
+
           <div className="flex gap-3 pt-2">
             <button
               type="submit"
@@ -341,6 +421,8 @@ export function ProfileEditor({
                 setTargetGpa(initialTargetGpa);
                 setCurrentGpa(initialCurrentGpa);
                 setGpaScale(initialGpaScale);
+                setTimezone(initialTimezone || "Africa/Lagos");
+                setLowDataMode(initialLowDataMode);
                 setIsEditing(false);
               }}
               className="px-6 py-3 bg-foreground/5 hover:bg-foreground/10 font-bold text-sm rounded-xl transition-colors border border-border"
@@ -350,7 +432,7 @@ export function ProfileEditor({
           </div>
         </form>
       ) : (
-        <div className={`grid grid-cols-1 ${track === "university" ? "md:grid-cols-4" : "md:grid-cols-3"} gap-6 pt-6 border-t border-border/20`}>
+        <div className={`grid grid-cols-1 ${track === "university" ? "md:grid-cols-3" : "md:grid-cols-3"} gap-6 pt-6 border-t border-border/20`}>
           <div>
             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">School / institution</p>
             <p className="font-bold text-sm text-foreground">{university}</p>
@@ -388,6 +470,14 @@ export function ProfileEditor({
             </p>
           </div>
           </>}
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Timezone</p>
+            <p className="font-bold text-sm text-foreground">{timezone}</p>
+          </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Low-Data Mode</p>
+            <p className="font-bold text-sm text-foreground">{lowDataMode ? "Enabled" : "Standard"}</p>
+          </div>
         </div>
       )}
     </div>

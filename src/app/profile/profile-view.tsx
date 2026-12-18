@@ -5,6 +5,7 @@ import { User, Settings, Wifi, HardDrive, ChevronRight, CheckCircle2, RotateCw, 
 import { ProfileEditor } from "./profile-editor";
 import { createClient } from "@/utils/supabase/client";
 import {
+  getEffectiveLowDataMode,
   readDemoProfileStorage,
   mergeDemoProfileStorage,
   readNetworkPrefs,
@@ -36,6 +37,8 @@ interface ProfileViewProps {
     targetGpa: string;
     currentGpa: string;
     gpaScale: string;
+    timezone?: string;
+    lowDataMode?: boolean;
     academicGoals?: {
       courseLoad: number;
       studyHours: number;
@@ -57,6 +60,7 @@ export function ProfileView({ user, signOutAction }: ProfileViewProps) {
   const [goalsSavedMsg, setGoalsSavedMsg] = useState<string | null>(null);
 
   // Network Optimization State
+  const [lowDataMode, setLowDataMode] = useState(Boolean(user.lowDataMode));
   const [aggressiveTextCaching, setAggressiveTextCaching] = useState(true);
   const [audioCompression, setAudioCompression] = useState(true);
   const [isTestingSpeed, setIsTestingSpeed] = useState(false);
@@ -92,11 +96,35 @@ export function ProfileView({ user, signOutAction }: ProfileViewProps) {
         setFocusArea(stored.academicGoals.focusArea);
       }
     }
+    if (user.isDemo) {
+      setLowDataMode(getEffectiveLowDataMode());
+    } else if (!user.lowDataMode) {
+      const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      if (conn?.saveData) {
+        setLowDataMode(true);
+      }
+    }
     const prefs = readNetworkPrefs();
     setAggressiveTextCaching(prefs.aggressiveTextCaching);
     setAudioCompression(prefs.audioCompression);
     refreshCacheStats();
-  }, [user.isDemo]);
+  }, [user.isDemo, user.lowDataMode]);
+
+  const handleToggleLowDataMode = async (enabled: boolean) => {
+    setLowDataMode(enabled);
+    mergeDemoProfileStorage({ lowDataMode: enabled });
+    if (!user.isDemo && navigator.onLine) {
+      try {
+        await fetch("/api/v1/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ low_data_mode: enabled }),
+        });
+      } catch {
+        // Offline or unreachable — local setting preserved
+      }
+    }
+  };
 
   const handleSaveGoals = async () => {
     setSavingGoals(true);
@@ -282,6 +310,8 @@ export function ProfileView({ user, signOutAction }: ProfileViewProps) {
               initialTargetGpa={user.targetGpa}
               initialCurrentGpa={user.currentGpa}
               initialGpaScale={user.gpaScale}
+              initialTimezone={user.timezone || "Africa/Lagos"}
+              initialLowDataMode={Boolean(user.lowDataMode)}
               isDemo={user.isDemo}
             />
 
@@ -446,6 +476,22 @@ export function ProfileView({ user, signOutAction }: ProfileViewProps) {
             </div>
 
             <div className="space-y-5 pt-4 border-t border-border/20">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-bold text-sm">Low-Data Mode</p>
+                  <p className="text-xs text-muted-foreground leading-normal mt-0.5">Keep AI tutor answers ultra-concise and avoid prefetching</p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="sr-only peer"
+                    checked={lowDataMode}
+                    onChange={(e) => void handleToggleLowDataMode(e.target.checked)}
+                  />
+                  <div className="w-11 h-6 bg-foreground/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+                </label>
+              </div>
+
               <div className="flex items-center justify-between">
                 <div>
                   <p className="font-bold text-sm">Aggressive Text Caching</p>

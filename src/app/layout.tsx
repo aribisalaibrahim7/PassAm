@@ -6,6 +6,10 @@ export const metadata: Metadata = {
   title: "PassAm | AI Tutor for Nigeria",
   description: "An offline-ready AI study companion for Nigerian secondary school and university students.",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/apple-touch-icon.png",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",

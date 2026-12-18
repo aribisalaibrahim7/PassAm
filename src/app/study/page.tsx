@@ -3,7 +3,9 @@
 import { useRef, useEffect, useState, useCallback } from "react";
 import { createClient } from "@/utils/supabase/client";
 import {
+  getEffectiveLowDataMode,
   isSurveyProfile,
+  mergeDemoProfileStorage,
   parseOfflineChatSessions,
   readDemoSurveyStorage,
   readOfflineChatSessions,
@@ -14,7 +16,7 @@ import {
 import {
   Mic, Send, Paperclip, Loader2, Square, FileText, Image as ImageIcon, X, Check,
   BrainCircuit, Sparkles, StopCircle, Trash2, Plus, Menu,
-  Pencil, MessageSquare,
+  Pencil, MessageSquare, Wifi,
 } from "lucide-react";
 import { AIResponseContent } from "@/components/ai-response-content";
 
@@ -57,6 +59,7 @@ export default function StudyHub() {
   // Chat
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [lowDataMode, setLowDataMode] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   // Handle sidebar responsive visibility on screen changes
@@ -154,6 +157,23 @@ export default function StudyHub() {
           if (isSurveyProfile(user.user_metadata?.survey_profile)) {
             setUserProfile(user.user_metadata.survey_profile);
           }
+          let resolvedLowData = getEffectiveLowDataMode();
+          try {
+            const meRes = await fetch("/api/v1/me", { cache: "no-store" });
+            if (meRes.ok) {
+              const mePayload = (await meRes.json()) as {
+                profile?: { low_data_mode?: boolean };
+              };
+              if (typeof mePayload.profile?.low_data_mode === "boolean") {
+                resolvedLowData = mePayload.profile.low_data_mode;
+                mergeDemoProfileStorage({ lowDataMode: resolvedLowData });
+              }
+            }
+          } catch {
+            // Keep cached/browser low-data preference if offline
+          }
+          setLowDataMode(resolvedLowData);
+
           const { data: dbChats, error: dbErr } = await supabase
             .from("chat_sessions")
             .select("*")
@@ -163,6 +183,7 @@ export default function StudyHub() {
           }
         } else {
           setIsDemo(true);
+          setLowDataMode(getEffectiveLowDataMode());
           const demoSurvey = readDemoSurveyStorage();
           if (isSurveyProfile(demoSurvey.surveyProfile)) {
             setUserProfile(demoSurvey.surveyProfile);
@@ -283,17 +304,37 @@ export default function StudyHub() {
 
     try {
       const history = [...(activeSession?.messages ?? []), userMsg]
-        .filter(m => m.id !== "welcome-1")
-        .map(m => ({ role: m.role, content: m.content }));
+        .filter((m) => m.id !== "welcome-1" && m.content.trim().length > 0)
+        .slice(-40)
+        .map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 24_000),
+        }));
 
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/v1/ai/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: history, surveyProfile: userProfile }),
+        body: JSON.stringify({
+          conversation_id: activeId,
+          messages: history,
+          surveyProfile: userProfile,
+          low_data_mode: lowDataMode,
+        }),
         signal: controller.signal,
       });
 
-      if (!res.ok || !res.body) throw new Error(`Server ${res.status}`);
+      if (!res.ok || !res.body) {
+        let serverMessage = `Server ${res.status}`;
+        try {
+          const errPayload = (await res.json()) as { error?: { message?: unknown } };
+          if (typeof errPayload.error?.message === "string") {
+            serverMessage = errPayload.error.message;
+          }
+        } catch {
+          // Ignore non-JSON error bodies
+        }
+        throw new Error(serverMessage);
+      }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
 
@@ -341,16 +382,37 @@ export default function StudyHub() {
         });
         return;
       }
+      const errMessage =
+        error instanceof Error && error.message
+          ? `⚠️ ${error.message}`
+          : "⚠️ Error. Please retry.";
       setSessions(prev => prev.map(s =>
         s.id === activeId
-          ? { ...s, messages: s.messages.map(m => m.id === asstId ? { ...m, content: "⚠️ Error. Please retry." } : m) }
+          ? { ...s, messages: s.messages.map(m => m.id === asstId ? { ...m, content: errMessage } : m) }
           : s
       ));
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
     }
-  }, [isStreaming, activeId, activeSession, userProfile, persist]);
+  }, [isStreaming, activeId, activeSession, userProfile, lowDataMode, persist]);
+
+  const toggleLowDataMode = async () => {
+    const next = !lowDataMode;
+    setLowDataMode(next);
+    mergeDemoProfileStorage({ lowDataMode: next });
+    if (isDemo === false && typeof navigator !== "undefined" && navigator.onLine) {
+      try {
+        await fetch("/api/v1/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ low_data_mode: next }),
+        });
+      } catch {
+        // Preserve local low-data preference if offline
+      }
+    }
+  };
 
   const stopStreaming = () => { abortRef.current?.abort(); setIsStreaming(false); };
 
@@ -600,12 +662,26 @@ export default function StudyHub() {
               </div>
               <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-                High-Speed AI Tutor · Active
+                {lowDataMode ? "Low-Data Concise Tutor · Active" : "High-Speed AI Tutor · Active"}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleLowDataMode}
+              aria-pressed={lowDataMode}
+              title={lowDataMode ? "Disable Low-Data Mode" : "Enable Low-Data Mode for concise responses"}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                lowDataMode
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                  : "glass border-border text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Wifi size={12} />
+              <span className="hidden sm:inline">{lowDataMode ? "Low-Data On" : "Low-Data"}</span>
+            </button>
             <button
               onClick={createNewChat}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground rounded-xl text-xs font-bold hover:bg-primary/90 transition-all cursor-pointer shadow-sm shadow-primary/20"

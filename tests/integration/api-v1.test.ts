@@ -15,6 +15,7 @@ vi.mock("@/utils/supabase/server", () => ({
 }));
 
 import { POST as submitAttempt } from "@/app/api/v1/quiz-attempts/route";
+import { GET as getAttemptDetail } from "@/app/api/v1/quiz-attempts/[id]/route";
 import { POST as submitBatch } from "@/app/api/v1/quiz-attempts/batch/route";
 import { GET as getQuizDetail } from "@/app/api/v1/quizzes/[id]/route";
 import { GET as listAdminUsers } from "@/app/api/v1/admin/users/route";
@@ -245,5 +246,117 @@ describe("/api/v1 route handler contracts", () => {
     expect(res.status).toBe(403);
     const json = await res.json();
     expect(json.error.code).toBe("FORBIDDEN");
+  });
+
+  it("returns attempt review breakdown from GET /api/v1/quiz-attempts/[id]", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: "student-1" } } });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "profiles") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { role: "student" } }),
+            }),
+          }),
+        };
+      }
+      if (table === "quiz_attempts") {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: "0c5d8e21-93aa-4f7b-b6d4-8e1f2a3c4b50",
+                    user_id: "student-1",
+                    quiz_id: "3c9a0f52-6f1e-4d0b-8a77-1d2e9b7c5a41",
+                    score: 1,
+                    total_questions: 1,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "attempt_answers") {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                {
+                  attempt_id: "0c5d8e21-93aa-4f7b-b6d4-8e1f2a3c4b50",
+                  question_id: "a7d1c5e0-2b4f-4e63-9c18-5f0e7b3d2a96",
+                  selected_option: 1,
+                  theory_answer: null,
+                  is_correct: true,
+                  time_spent_ms: 1200,
+                },
+              ],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "questions") {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: async () => ({
+                data: [
+                  {
+                    id: "a7d1c5e0-2b4f-4e63-9c18-5f0e7b3d2a96",
+                    quiz_id: "3c9a0f52-6f1e-4d0b-8a77-1d2e9b7c5a41",
+                    topic_id: null,
+                    type: "objective",
+                    prompt: "What is 1+1?",
+                    options: ["1", "2"],
+                    difficulty: "easy",
+                    position: 0,
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "question_keys") {
+        return {
+          select: () => ({
+            in: async () => ({
+              data: [
+                {
+                  question_id: "a7d1c5e0-2b4f-4e63-9c18-5f0e7b3d2a96",
+                  correct_option: 1,
+                  sample_answer: null,
+                  explanation: "1 + 1 equals 2.",
+                },
+              ],
+              error: null,
+            }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected query on ${table}`);
+    });
+
+    const badRes = await getAttemptDetail(
+      new Request("http://localhost:3000/api/v1/quiz-attempts/bad-id"),
+      { params: Promise.resolve({ id: "bad-id" }) }
+    );
+    expect(badRes.status).toBe(422);
+
+    const res = await getAttemptDetail(
+      new Request("http://localhost:3000/api/v1/quiz-attempts/0c5d8e21-93aa-4f7b-b6d4-8e1f2a3c4b50"),
+      { params: Promise.resolve({ id: "0c5d8e21-93aa-4f7b-b6d4-8e1f2a3c4b50" }) }
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.attempt.score).toBe(1);
+    expect(json.review).toHaveLength(1);
+    expect(json.review[0].is_correct).toBe(true);
+    expect(json.review[0].key.explanation).toBe("1 + 1 equals 2.");
   });
 });

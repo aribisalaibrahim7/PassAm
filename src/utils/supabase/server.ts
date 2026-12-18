@@ -1,8 +1,13 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { UserTrack } from "@/types/database";
+import { createMockSupabaseClient, isSupabaseConfigured } from "./mock";
 
 export async function createClient() {
+  if (!isSupabaseConfigured()) {
+    return createMockSupabaseClient();
+  }
+
   const cookieStore = await cookies();
 
   return createServerClient(
@@ -34,6 +39,31 @@ export async function getAuthenticatedUser() {
     if (user) {
       const track: UserTrack =
         user.user_metadata?.track === "exam_prep" ? "exam_prep" : "university";
+
+      let timezone =
+        typeof user.user_metadata?.timezone === "string" && user.user_metadata.timezone
+          ? user.user_metadata.timezone
+          : "Africa/Lagos";
+      let lowDataMode = Boolean(user.user_metadata?.low_data_mode);
+
+      try {
+        const { data: profileRow } = await supabase
+          .from("profiles")
+          .select("timezone, low_data_mode")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (profileRow) {
+          if (typeof profileRow.timezone === "string" && profileRow.timezone) {
+            timezone = profileRow.timezone;
+          }
+          if (typeof profileRow.low_data_mode === "boolean") {
+            lowDataMode = profileRow.low_data_mode;
+          }
+        }
+      } catch {
+        // Fallback to user_metadata defaults
+      }
+
       return {
         email: user.email || "",
         name: user.user_metadata?.name || user.email?.split("@")[0] || "Student",
@@ -44,6 +74,8 @@ export async function getAuthenticatedUser() {
         targetGpa: user.user_metadata?.target_gpa || "0.00",
         currentGpa: user.user_metadata?.current_gpa || "0.00",
         gpaScale: user.user_metadata?.gpa_scale || "5.0",
+        timezone,
+        lowDataMode,
         hasTakenSurvey: user.user_metadata?.has_taken_survey || false,
         surveyProfile: user.user_metadata?.survey_profile || null,
         academicGoals: user.user_metadata?.academic_goals || null,
@@ -114,6 +146,8 @@ export async function getAuthenticatedUser() {
       targetGpa,
       currentGpa:     customGpa,
       gpaScale,
+      timezone:       "Africa/Lagos",
+      lowDataMode:    false,
       hasTakenSurvey,
       surveyProfile:  null,   // Loaded client-side from localStorage
       academicGoals:  null,   // Loaded client-side from localStorage

@@ -15,6 +15,7 @@ import {
   subscribeToOnlineStatus,
   subscribeToSidebarState,
 } from "@/utils/browser-state";
+import { PWAInstallButton } from "@/components/pwa-install-button";
 
 export function Navigation() {
   const pathname = usePathname();
@@ -269,6 +270,8 @@ export function Navigation() {
                 })}
               </nav>
 
+              <PWAInstallButton variant="drawer" />
+
               <div className="mt-4 flex items-center justify-between border-t border-border/50 pt-4 pb-[env(safe-area-inset-bottom)]">
                 <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Connection</span>
                 <span className={`flex items-center gap-2 text-sm font-bold ${isOnline ? "text-green-500" : "text-amber-500"}`}>
@@ -366,6 +369,8 @@ export function Navigation() {
             )}
           </div>
         )}
+
+        <PWAInstallButton collapsed={isCollapsed} variant="sidebar" />
 
         {/* System Health Offline status */}
         <div className={`border-t border-border/30 transition-all duration-300 ${isCollapsed ? "p-4 flex justify-center" : "p-6"}`}>
