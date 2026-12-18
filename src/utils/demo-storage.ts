@@ -4,15 +4,34 @@
  * `passam_demo_profile` or `passam_demo_arrays`.
  */
 
+import type {
+  LearningRecommendationRecord,
+  RevisionScheduleItem,
+  StudentCategory,
+  StudentGoalRecord,
+  SyllabusDocumentRecord,
+  TopicMasteryRecord,
+} from "@/types/database";
+
 export interface DemoProfileStorage {
   name?: string;
   track?: "university" | "exam_prep";
+  studentCategory?: StudentCategory;
+  institutionId?: string;
+  programmeId?: string;
   university?: string;
   classLevel?: string;
+  academicLevel?: string;
+  semester?: string;
   targetExam?: string;
   targetGpa?: string;
   currentGpa?: string;
   gpaScale?: string;
+  completedCredits?: number;
+  remainingCredits?: number;
+  targetStanding?: string;
+  examDate?: string;
+  examSubjects?: string[];
   timezone?: string;
   lowDataMode?: boolean;
   studyStreak?: number;
@@ -99,6 +118,12 @@ const KEYS = {
   chatSessions: "passam_chat_sessions",
   savedResources: "passam_saved_resources",
   networkPrefs: "passam_network_prefs",
+  syllabi: "passam_syllabi_v1",
+  topicMastery: "passam_topic_mastery_v1",
+  revisionQueue: "passam_revision_queue_v1",
+  studentGoals: "passam_student_goals_v1",
+  recommendations: "passam_recommendations_v1",
+  todayDone: "passam_today_done_v1",
 } as const;
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -318,4 +343,82 @@ export function purgeOfflineCaches(): void {
       /* ignore */
     }
   });
+}
+
+export function readLocalSyllabi(): SyllabusDocumentRecord[] {
+  const list = safeReadJson<SyllabusDocumentRecord[]>(KEYS.syllabi, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveLocalSyllabus(doc: SyllabusDocumentRecord): SyllabusDocumentRecord[] {
+  const current = readLocalSyllabi();
+  const idx = current.findIndex((item) => item.id === doc.id);
+  const next =
+    idx >= 0
+      ? current.map((item) => (item.id === doc.id ? doc : item))
+      : [doc, ...current];
+  safeWriteJson(KEYS.syllabi, next.slice(0, 30));
+  return next;
+}
+
+export function deleteLocalSyllabus(id: string): SyllabusDocumentRecord[] {
+  const next = readLocalSyllabi().filter((item) => item.id !== id);
+  safeWriteJson(KEYS.syllabi, next);
+  return next;
+}
+
+export function readLocalTopicMastery(): TopicMasteryRecord[] {
+  const list = safeReadJson<TopicMasteryRecord[]>(KEYS.topicMastery, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalTopicMastery(records: TopicMasteryRecord[]): void {
+  safeWriteJson(KEYS.topicMastery, records.slice(0, 200));
+}
+
+export function readLocalRevisionQueue(): RevisionScheduleItem[] {
+  const list = safeReadJson<RevisionScheduleItem[]>(KEYS.revisionQueue, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalRevisionQueue(items: RevisionScheduleItem[]): void {
+  safeWriteJson(KEYS.revisionQueue, items.slice(0, 300));
+}
+
+export function readLocalStudentGoals(): StudentGoalRecord[] {
+  const list = safeReadJson<StudentGoalRecord[]>(KEYS.studentGoals, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalStudentGoals(goals: StudentGoalRecord[]): void {
+  safeWriteJson(KEYS.studentGoals, goals.slice(0, 20));
+}
+
+export function readLocalRecommendations(): LearningRecommendationRecord[] {
+  const list = safeReadJson<LearningRecommendationRecord[]>(KEYS.recommendations, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalRecommendations(items: LearningRecommendationRecord[]): void {
+  safeWriteJson(KEYS.recommendations, items.slice(0, 40));
+}
+
+export function readTodayDoneTasks(): Record<string, string> {
+  return safeReadJson<Record<string, string>>(KEYS.todayDone, {});
+}
+
+export function toggleTodayDoneTask(taskId: string): Record<string, string> {
+  const today = new Date().toISOString().slice(0, 10);
+  const current = readTodayDoneTasks();
+  const next: Record<string, string> = {};
+  for (const [k, d] of Object.entries(current)) {
+    if (d === today) next[k] = d;
+  }
+  if (next[taskId] === today) {
+    delete next[taskId];
+  } else {
+    next[taskId] = today;
+  }
+  safeWriteJson(KEYS.todayDone, next);
+  return next;
 }

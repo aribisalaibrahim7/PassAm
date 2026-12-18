@@ -16,6 +16,8 @@ import {
 import { resolveOfflineUser } from "@/lib/offline/auth-cache";
 import { buildGoogleCalendarSessionUrl, generateStudyPlanIcs } from "@/lib/calendar/ics";
 import { generateDeterministicSchedule, type FreeSlot } from "@/lib/planner/scheduler";
+import { buildReplannedSessions } from "@/lib/goals/replan-engine";
+import { readLocalTopicMastery } from "@/utils/demo-storage";
 import type { StudyPlanRow, StudySessionRow, SubjectRow, UserTrack } from "@/types/database";
 
 interface PlanWithSessions extends StudyPlanRow {
@@ -291,59 +293,57 @@ export default function StudyPlanPage() {
     setNotice(null);
 
     try {
-      if (isDemo) {
-        const { sessions: draftSessions, rationale } = generateDeterministicSchedule({
-          examDate: activePlan.exam_date,
-          weeklyHours: Number(activePlan.weekly_hours),
-          freeSlots: activePlan.free_slots,
-          topics: [
-            {
-              subjectId: null,
-              subjectTitle: activePlan.track === "exam_prep" ? "Exam Prep" : "Coursework",
-              topicId: null,
-              topicTitle: "Weak Topic Focus",
-              accuracyPct: 45,
-              attemptsCount: 3,
-            },
-          ],
+      if (isDemo || !navigator.onLine) {
+        const mastery = readLocalTopicMastery();
+        const replan = buildReplannedSessions({
+          sessions: activePlan.sessions,
+          mastery,
+          weeklyHours: Number(activePlan.weekly_hours) || 10,
         });
-        const kept = activePlan.sessions.filter((s) => s.status !== "scheduled");
-        const regenerated: StudySessionRow[] = draftSessions.map((s, idx) => ({
-          id: `${activePlan.id}-replan-${Date.now()}-${idx}`,
+        const kept = activePlan.sessions.filter(
+          (s) => s.status === "done" || s.status === "scheduled"
+        );
+        const regenerated: StudySessionRow[] = replan.updatedSessions.map((s) => ({
+          id: s.id,
           plan_id: activePlan.id,
           user_id: "demo",
-          subject_id: s.subjectId,
-          topic_id: s.topicId,
+          subject_id: null,
+          topic_id: null,
           title: s.title,
-          session_type: s.sessionType,
-          starts_at: s.startsAt,
-          ends_at: s.endsAt,
-          status: "scheduled",
+          session_type: s.session_type,
+          starts_at: s.starts_at,
+          ends_at: s.ends_at,
+          status: s.status,
           notes: s.notes,
           created_at: new Date().toISOString(),
         }));
         persistDemoPlans(
           plans.map((p) =>
             p.id === activePlan.id
-              ? { ...p, rationale, sessions: [...kept, ...regenerated] }
+              ? { ...p, rationale: replan.rationale, sessions: [...kept, ...regenerated] }
               : p
           )
         );
-        setNotice("Schedule re-planned around remaining time slots.");
+        setNotice(replan.rationale);
       } else {
-        const res = await fetch(`/api/v1/study-plans/${encodeURIComponent(activePlan.id)}`, {
+        const res = await fetch("/api/v1/learning/replan", {
           method: "POST",
         });
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data?.error?.message || "Failed to re-plan schedule.");
         }
-        const refreshed: PlanWithSessions = {
-          ...data.plan,
-          sessions: data.sessions ?? [],
-        };
-        setPlans((prev) => prev.map((p) => (p.id === refreshed.id ? refreshed : p)));
-        setNotice("Schedule re-planned from your latest weak-topic analytics!");
+        // Reload plans so DB-persisted rescheduled/new sessions appear
+        const plansRes = await fetch("/api/v1/study-plans", { cache: "no-store" });
+        if (plansRes.ok) {
+          const refreshedData = await plansRes.json();
+          if (Array.isArray(refreshedData.plans) && refreshedData.plans.length > 0) {
+            setPlans(refreshedData.plans);
+          }
+        }
+        setNotice(
+          data.rationale || "Schedule re-planned around weak topics and missed sessions!"
+        );
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Failed to re-plan.");

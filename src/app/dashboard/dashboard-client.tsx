@@ -2,7 +2,25 @@
 
 import { useState, useEffect, useSyncExternalStore } from "react";
 import { createClient } from "@/utils/supabase/client";
-import { Target, TrendingUp, Clock, ArrowRight, GraduationCap, Sparkles, BrainCircuit, CalendarPlus, Check, X, Download, Flame, MessageSquare } from "lucide-react";
+import {
+  Target,
+  TrendingUp,
+  Clock,
+  ArrowRight,
+  GraduationCap,
+  Sparkles,
+  BrainCircuit,
+  CalendarPlus,
+  Check,
+  CheckCircle2,
+  Circle,
+  BookOpenCheck,
+  RotateCcw,
+  X,
+  Download,
+  Flame,
+  MessageSquare,
+} from "lucide-react";
 import Link from "next/link";
 import { calculateStreakUpdate } from "@/utils/streak";
 import { migrateLegacyMetadata } from "@/utils/supabase/migrator";
@@ -14,6 +32,11 @@ import {
   mergeDemoArraysStorage,
   readDemoSurveyStorage,
   parseOfflineChatSessions,
+  readLocalSyllabi,
+  readLocalTopicMastery,
+  readLocalRevisionQueue,
+  readTodayDoneTasks,
+  toggleTodayDoneTask,
   type DemoArraysStorage,
   type OfflineChatSession,
   type SurveyProfile,
@@ -23,6 +46,15 @@ import {
   getOnlineStatusSnapshot,
   subscribeToOnlineStatus,
 } from "@/utils/browser-state";
+import { generateAdaptiveRecommendations } from "@/lib/adaptive/recommendation-engine";
+import { isRevisionItemDue } from "@/lib/adaptive/revision-engine";
+import {
+  calculateRequiredFutureGpa,
+  computeExamReadiness,
+  evaluateDegreeClassification,
+} from "@/lib/goals/cgpa-calculator";
+import { getGradingProfileForInstitution } from "@/lib/institutions/directory";
+import type { LearningRecommendationRecord, StudentCategory } from "@/types/database";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -34,12 +66,18 @@ interface DashboardClientProps {
     email: string;
     name: string;
     track: "university" | "exam_prep";
+    studentCategory?: StudentCategory;
+    institutionId?: string | null;
     university: string;
     classLevel: string;
     targetExam: string;
     targetGpa: string;
     currentGpa: string;
     gpaScale: string;
+    completedCredits?: number;
+    remainingCredits?: number;
+    examDate?: string;
+    examSubjects?: string[];
     hasTakenSurvey: boolean;
     surveyProfile: SurveyProfile | null;
     studyStreak: number;
@@ -54,6 +92,42 @@ interface DashboardClientProps {
 
 type DashboardEvent = NonNullable<DemoArraysStorage["upcomingEvents"]>[number];
 type DashboardSession = NonNullable<DemoArraysStorage["recentSessions"]>[number];
+
+interface DashboardOverviewState {
+  studentCategory: StudentCategory;
+  syllabiCount: number;
+  syllabusCoveragePct: number;
+  dueRevisionCount: number;
+  masteredTopicsCount: number;
+  recommendations: LearningRecommendationRecord[];
+  requiredFutureGpa: number | null;
+  trajectoryFeasible: boolean;
+  trajectoryStatus: string;
+  trajectorySummary: string;
+  currentStanding: string;
+  maxScale: number;
+  readinessPct: number;
+  readinessBand: string;
+  examDate: string;
+}
+
+function getRecommendationHref(rec: LearningRecommendationRecord): string {
+  switch (rec.action_type) {
+    case "spaced_revision":
+      return "/revision";
+    case "prerequisite_review":
+      return "/curriculum";
+    case "timed_exam":
+      return "/assessments?mode=exam";
+    case "guided_lesson":
+      return `/study?topic=${encodeURIComponent(rec.title)}`;
+    case "practice_quiz":
+    default:
+      return rec.id.startsWith("rec-diag-") || rec.id === "rec-first-diagnostic"
+        ? "/assessments?mode=diagnostic"
+        : "/assessments?mode=practice";
+  }
+}
 function subscribeToNotificationPermission(callback: () => void): () => void {
   window.addEventListener("notification-permission-change", callback);
   document.addEventListener("visibilitychange", callback);
@@ -113,6 +187,53 @@ export function DashboardClient({ user }: DashboardClientProps) {
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [pwaPlatformTab, setPwaPlatformTab] = useState<"android" | "ios">("android");
+
+  // Adaptive Overview & Today's Focus State
+  const initialCategory: StudentCategory =
+    user.studentCategory ?? (user.track === "exam_prep" ? "secondary" : "university");
+  const initialScale =
+    Number(user.gpaScale) > 0
+      ? Number(user.gpaScale)
+      : initialCategory === "polytechnic"
+        ? 4.0
+        : 5.0;
+  const [todayDoneMap, setTodayDoneMap] = useState<Record<string, string>>({});
+  const [overview, setOverview] = useState<DashboardOverviewState>(() => {
+    const initialTrajectory = calculateRequiredFutureGpa({
+      currentCgpa: Number(user.currentGpa) || 0,
+      targetCgpa: Number(user.targetGpa) || 0,
+      completedCredits: user.completedCredits ?? 30,
+      remainingCredits: user.remainingCredits ?? 30,
+      maxScale: initialScale,
+    });
+    const profile = getGradingProfileForInstitution(user.institutionId, initialCategory);
+    return {
+      studentCategory: initialCategory,
+      syllabiCount: 0,
+      syllabusCoveragePct: 0,
+      dueRevisionCount: 0,
+      masteredTopicsCount: 0,
+      recommendations: generateAdaptiveRecommendations({
+        syllabi: [],
+        mastery: [],
+        revisionQueue: [],
+        examDate: user.examDate,
+        studentCategory: initialCategory,
+      }),
+      requiredFutureGpa: initialTrajectory.requiredFutureGpa,
+      trajectoryFeasible: initialTrajectory.feasible,
+      trajectoryStatus: initialTrajectory.status,
+      trajectorySummary: initialTrajectory.summary,
+      currentStanding: evaluateDegreeClassification(
+        Number(user.currentGpa) || 0,
+        profile.classifications
+      ),
+      maxScale: profile.max_scale,
+      readinessPct: 0,
+      readinessBand: "Early Stage",
+      examDate: user.examDate ?? "",
+    };
+  });
 
   useEffect(() => {
     const handleBeforeInstall = (e: Event) => {
@@ -252,9 +373,91 @@ export function DashboardClient({ user }: DashboardClientProps) {
     checkDailyStreak();
   }, [user.isDemo, user.studyStreak, user.lastStudyDate, supabase]);
 
-  // Fetch upcoming events, recent sessions, survey profile & chat history on mount
+  // Fetch upcoming events, recent sessions, survey profile, chat history & adaptive overview on mount
   useEffect(() => {
     async function loadDashboardData() {
+      setTodayDoneMap(readTodayDoneTasks());
+
+      const computeLocalOverview = (override?: {
+        category?: StudentCategory;
+        institutionId?: string | null;
+        curGpa?: number;
+        tarGpa?: number;
+        completedCr?: number;
+        remainingCr?: number;
+        examDt?: string;
+      }): DashboardOverviewState => {
+        const demoProf = user.isDemo ? readDemoProfileStorage() : {};
+        const category: StudentCategory =
+          override?.category ?? demoProf.studentCategory ?? initialCategory;
+        const instId = override?.institutionId ?? demoProf.institutionId ?? user.institutionId ?? null;
+        const curGpaVal = override?.curGpa ?? (Number(demoProf.currentGpa ?? user.currentGpa) || 0);
+        const tarGpaVal = override?.tarGpa ?? (Number(demoProf.targetGpa ?? user.targetGpa) || 0);
+        const compCr = override?.completedCr ?? demoProf.completedCredits ?? user.completedCredits ?? 30;
+        const remCr = override?.remainingCr ?? demoProf.remainingCredits ?? user.remainingCredits ?? 30;
+        const examDt = override?.examDt ?? demoProf.examDate ?? user.examDate ?? "";
+
+        const syllabi = readLocalSyllabi();
+        const mastery = readLocalTopicMastery();
+        const revQueue = readLocalRevisionQueue();
+        const now = new Date();
+        const dueRevisionCount = revQueue.filter((item) => isRevisionItemDue(item, now)).length;
+        const recommendations = generateAdaptiveRecommendations({
+          syllabi,
+          mastery,
+          revisionQueue: revQueue,
+          examDate: examDt,
+          studentCategory: category,
+          now,
+        });
+
+        const totalTopics = syllabi.reduce((acc, s) => acc + (s.topics?.length ?? 0), 0);
+        const completedTopics = syllabi.reduce(
+          (acc, s) => acc + (s.topics?.filter((t) => t.is_completed).length ?? 0),
+          0
+        );
+        const syllabusCoveragePct =
+          totalTopics > 0 ? Math.round((completedTopics / totalTopics) * 100) : 0;
+        const avgMastery =
+          mastery.length > 0
+            ? Math.round(mastery.reduce((acc, m) => acc + m.mastery_score, 0) / mastery.length)
+            : 0;
+        const masteredTopicsCount = mastery.filter((m) => m.is_mastered).length;
+        const readiness = computeExamReadiness({
+          avgAccuracyPct: avgMastery,
+          syllabusCoveragePct,
+          masteredTopicsCount,
+          totalTopicsCount: Math.max(totalTopics, mastery.length),
+        });
+
+        const grading = getGradingProfileForInstitution(instId, category);
+        const traj = calculateRequiredFutureGpa({
+          currentCgpa: curGpaVal,
+          targetCgpa: tarGpaVal,
+          completedCredits: compCr,
+          remainingCredits: remCr,
+          maxScale: grading.max_scale,
+        });
+
+        return {
+          studentCategory: category,
+          syllabiCount: syllabi.length,
+          syllabusCoveragePct,
+          dueRevisionCount,
+          masteredTopicsCount,
+          recommendations,
+          requiredFutureGpa: traj.requiredFutureGpa,
+          trajectoryFeasible: traj.feasible,
+          trajectoryStatus: traj.status,
+          trajectorySummary: traj.summary,
+          currentStanding: evaluateDegreeClassification(curGpaVal, grading.classifications),
+          maxScale: grading.max_scale,
+          readinessPct: readiness.readinessPct,
+          readinessBand: readiness.band,
+          examDate: examDt,
+        };
+      };
+
       if (user.isDemo) {
         try {
           const parsed = readDemoArraysStorage();
@@ -271,6 +474,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
           if (rawChats) {
             setChatHistory(parseOfflineChatSessions(JSON.parse(rawChats)));
           }
+          setOverview(computeLocalOverview());
         } catch (e) {
           console.error("Failed to load demo arrays:", e);
         }
@@ -320,13 +524,56 @@ export function DashboardClient({ user }: DashboardClientProps) {
           if (dbChats && !chatsErr) {
             setChatHistory(parseOfflineChatSessions(dbChats));
           }
+
+          // 5. Fetch adaptive dashboard overview (with offline fallback)
+          if (navigator.onLine) {
+            const ovRes = await fetch("/api/v1/dashboard/overview", { cache: "no-store" });
+            if (ovRes.ok) {
+              const ov = await ovRes.json();
+              setOverview({
+                studentCategory: ov.studentCategory ?? initialCategory,
+                syllabiCount: ov.syllabiCount ?? 0,
+                syllabusCoveragePct: ov.syllabusCoveragePct ?? 0,
+                dueRevisionCount: ov.dueRevisionCount ?? 0,
+                masteredTopicsCount: ov.masteredTopicsCount ?? 0,
+                recommendations: Array.isArray(ov.recommendations)
+                  ? ov.recommendations
+                  : computeLocalOverview().recommendations,
+                requiredFutureGpa: ov.cgpaTrajectory?.requiredFutureGpa ?? null,
+                trajectoryFeasible: ov.cgpaTrajectory?.feasible ?? true,
+                trajectoryStatus: ov.cgpaTrajectory?.status ?? "on_track",
+                trajectorySummary: ov.cgpaTrajectory?.summary ?? "",
+                currentStanding: ov.cgpaTrajectory?.currentStanding ?? "",
+                maxScale: ov.cgpaTrajectory?.maxScale ?? initialScale,
+                readinessPct: ov.examReadiness?.readinessPct ?? 0,
+                readinessBand: ov.examReadiness?.band ?? "Early Stage",
+                examDate: user.examDate ?? "",
+              });
+            } else {
+              setOverview(computeLocalOverview());
+            }
+          } else {
+            setOverview(computeLocalOverview());
+          }
         } catch (err) {
           console.error("Failed to fetch dashboard user data from tables:", err);
+          setOverview(computeLocalOverview());
         }
       }
     }
     loadDashboardData();
-  }, [user.isDemo, supabase]);
+  }, [
+    user.isDemo,
+    user.institutionId,
+    user.currentGpa,
+    user.targetGpa,
+    user.completedCredits,
+    user.remainingCredits,
+    user.examDate,
+    initialCategory,
+    initialScale,
+    supabase,
+  ]);
 
   // Quick Scheduler Handlers
   const handleAddEvent = async (e: React.FormEvent) => {
@@ -586,45 +833,168 @@ export function DashboardClient({ user }: DashboardClientProps) {
         </div>
       )}
 
+      {/* Today's Focus — Adaptive Next-Action Checklist */}
+      <section className="glass p-5 sm:p-6 rounded-3xl border border-primary/25 bg-primary/5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-primary">
+              Today&apos;s Focus
+            </p>
+            <h2 className="text-lg font-extrabold tracking-tight mt-0.5">
+              Recommended Study Actions
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <Link
+              href="/curriculum"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-background/80 border border-border hover:border-primary/40 transition-colors"
+            >
+              <BookOpenCheck size={14} className="text-primary" />
+              My Curriculum ({overview.syllabiCount})
+              {overview.syllabiCount > 0 && (
+                <span className="text-muted-foreground font-semibold tabular-nums">
+                  · {overview.syllabusCoveragePct}%
+                </span>
+              )}
+            </Link>
+            <Link
+              href="/revision"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-background/80 border border-border hover:border-amber-500/40 transition-colors"
+            >
+              <RotateCcw size={14} className="text-amber-400" />
+              Revision Due ({overview.dueRevisionCount})
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {overview.recommendations.slice(0, 4).map((rec) => {
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const isDone = todayDoneMap[rec.id] === todayIso;
+            return (
+              <div
+                key={rec.id}
+                className={`p-4 rounded-2xl border transition-all flex items-start justify-between gap-3 ${
+                  isDone
+                    ? "bg-emerald-500/10 border-emerald-500/30"
+                    : "bg-background/80 border-border/70 hover:border-primary/35"
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setTodayDoneMap(toggleTodayDoneTask(rec.id))}
+                    className="mt-0.5 text-primary hover:scale-105 transition-transform cursor-pointer shrink-0"
+                    aria-label={isDone ? "Mark task pending" : "Mark task done"}
+                  >
+                    {isDone ? (
+                      <CheckCircle2 size={18} className="text-emerald-400" />
+                    ) : (
+                      <Circle size={18} className="text-muted-foreground" />
+                    )}
+                  </button>
+                  <div className="min-w-0">
+                    <p
+                      className={`text-sm font-bold leading-snug ${
+                        isDone ? "line-through text-muted-foreground" : "text-foreground"
+                      }`}
+                    >
+                      {rec.title}
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                      {rec.reason} · <span className="tabular-nums">{rec.estimated_minutes} min</span>
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href={getRecommendationHref(rec)}
+                  className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold transition-colors"
+                >
+                  Start <ArrowRight size={12} />
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Grid Statistics widgets - Upgraded to show Live Streak Graph Card side by side */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6">
         
-        {user.track === "university" ? (
+        {overview.studentCategory !== "secondary" && overview.studentCategory !== "external_exam" ? (
           <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
             <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
-            <div className="flex justify-between items-start">
+            <div className="flex justify-between items-start relative z-10">
               <div className="space-y-1">
-                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Current GPA</p>
-                <p className="text-4xl font-black">
-                  {currentGpa}
-                  <span className="text-sm font-semibold text-muted-foreground ml-1">/ {user.gpaScale === "4.0" ? "4.00" : "5.00"}</span>
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                  Current CGPA
                 </p>
+                <p className="text-4xl font-black tabular-nums">
+                  {currentGpa}
+                  <span className="text-sm font-semibold text-muted-foreground ml-1">
+                    / {overview.maxScale.toFixed(2)}
+                  </span>
+                </p>
+                {overview.currentStanding && (
+                  <p className="text-[11px] font-semibold text-primary">
+                    {overview.currentStanding}
+                  </p>
+                )}
               </div>
               <div className="p-3 bg-primary/10 text-primary rounded-2xl glow-primary">
                 <TrendingUp size={22} />
               </div>
             </div>
-            <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-3 border-t border-border/20">
-              <Target size={14} className="text-accent" />
-              <span>
-                Target: {targetGpa} (
-                {user.gpaScale === "4.0"
-                  ? (Number(targetGpa) >= 3.5 ? "First Class Equivalent" : "Second Class Upper Equivalent")
-                  : (Number(targetGpa) >= 4.5 ? "First Class" : "Second Class Upper")
-                })
-              </span>
+            <div className="space-y-2 pt-3 border-t border-border/20 relative z-10">
+              <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                <Target size={14} className="text-accent shrink-0" />
+                <span className="tabular-nums">
+                  Target: {targetGpa}
+                  {overview.requiredFutureGpa !== null && (
+                    <>
+                      {" · "}
+                      Need{" "}
+                      <strong className={overview.trajectoryFeasible ? "text-foreground" : "text-amber-400"}>
+                        {overview.requiredFutureGpa.toFixed(2)}
+                      </strong>{" "}
+                      next
+                    </>
+                  )}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground tabular-nums">
+                Syllabus coverage: {overview.syllabusCoveragePct}% · Mastered: {overview.masteredTopicsCount}
+              </p>
             </div>
           </div>
         ) : (
           <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
-            <div className="space-y-1">
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Learning pathway</p>
-              <p className="text-2xl font-black">{user.targetExam || "School exam preparation"}</p>
+            <div className="flex justify-between items-start">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                  Exam Readiness
+                </p>
+                <p className="text-3xl font-black tabular-nums">
+                  {overview.readinessPct}%
+                  <span className="text-xs font-bold text-primary ml-2">
+                    {overview.readinessBand}
+                  </span>
+                </p>
+                <p className="text-sm font-bold text-foreground">
+                  {user.targetExam || "Secondary & External Exam Prep"}
+                </p>
+              </div>
+              <div className="p-3 bg-primary/10 text-primary rounded-2xl">
+                <Target size={20} />
+              </div>
             </div>
-            <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-3 border-t border-border/20">
-              <Target size={14} className="text-accent" />
-              {user.classLevel || "Build confidence one topic at a time"}
-            </p>
+            <div className="space-y-1.5 pt-3 border-t border-border/20 text-xs font-semibold text-muted-foreground">
+              <p>{user.classLevel || "Build confidence one syllabus topic at a time"}</p>
+              <p className="text-[11px] tabular-nums">
+                Coverage: {overview.syllabusCoveragePct}% · Mastered topics: {overview.masteredTopicsCount}
+                {overview.examDate ? ` · Exam: ${overview.examDate}` : ""}
+              </p>
+            </div>
           </div>
         )}
 
@@ -924,8 +1294,36 @@ export function DashboardClient({ user }: DashboardClientProps) {
           <div className="space-y-4">
             
             <Link 
-              href="/study"
+              href="/curriculum"
               className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-primary/30 hover:border-primary/50"
+            >
+              <div>
+                <h4 className="font-bold text-sm text-primary">My Curriculum</h4>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal">Upload, verify, and track syllabus topics.</p>
+              </div>
+              <div className="p-2 bg-primary/10 text-primary rounded-xl group-hover:translate-x-1.5 transition-all glow-primary">
+                <ArrowRight size={16} />
+              </div>
+            </Link>
+
+            <Link 
+              href="/revision"
+              className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-amber-500/30 hover:border-amber-500/50"
+            >
+              <div>
+                <h4 className="font-bold text-sm text-amber-400">
+                  Spaced Revision {overview.dueRevisionCount > 0 ? `(${overview.dueRevisionCount} due)` : ""}
+                </h4>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal">Review due concepts with SM-2 intervals.</p>
+              </div>
+              <div className="p-2 bg-amber-500/10 text-amber-400 rounded-xl group-hover:translate-x-1.5 transition-all">
+                <ArrowRight size={16} />
+              </div>
+            </Link>
+
+            <Link 
+              href="/study"
+              className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-border/50 hover:border-primary/50"
             >
               <div>
                 <h4 className="font-bold text-sm text-primary">Resume AI Chat</h4>
@@ -941,8 +1339,8 @@ export function DashboardClient({ user }: DashboardClientProps) {
               className="w-full text-left p-5 glass rounded-3xl hover:bg-foreground/5 transition-all group flex items-center justify-between border border-border/50 hover:border-accent/40"
             >
               <div>
-                <h4 className="font-bold text-sm">Practice Flashcards</h4>
-                <p className="text-xs text-muted-foreground mt-1 leading-normal">Generate customized mock questions to verify recall.</p>
+                <h4 className="font-bold text-sm">Assessments &amp; Exam Modes</h4>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal">Run Diagnostic, Practice, or Timed Exam drills.</p>
               </div>
               <div className="p-2 bg-accent/10 text-accent rounded-xl group-hover:translate-x-1.5 transition-all">
                 <ArrowRight size={16} />

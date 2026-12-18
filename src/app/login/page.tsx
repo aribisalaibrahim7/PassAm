@@ -19,7 +19,11 @@ import {
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { setPassamCookie } from "@/utils/cookies";
-import { EXAM_PREP_TARGETS, SECONDARY_CLASS_LEVELS } from "@/utils/constants";
+import { categoryToTrack } from "@/utils/constants";
+import {
+  InstitutionPicker,
+  type AcademicSetupValue,
+} from "@/components/institution-picker";
 
 export default function Login() {
   const [activeTab, setActiveTab] = useState<"login" | "register">("login");
@@ -27,10 +31,22 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [name, setName] = useState("");
-  const [track, setTrack] = useState<"university" | "exam_prep">("university");
-  const [schoolName, setSchoolName] = useState("");
-  const [classLevel, setClassLevel] = useState("");
-  const [targetExam, setTargetExam] = useState("");
+  const [academicSetup, setAcademicSetup] = useState<AcademicSetupValue>({
+    studentCategory: "university",
+    institutionId: null,
+    institutionName: "",
+    programmeId: null,
+    academicLevel: "100L",
+    semester: "First Semester",
+    targetExam: "",
+    examDate: "",
+    examSubjects: [],
+    gpaScale: "5.0",
+    currentGpa: "0.00",
+    targetGpa: "4.50",
+    completedCredits: 0,
+    remainingCredits: 30,
+  });
   const [loading, setLoading] = useState(false);
   const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -126,6 +142,7 @@ export default function Login() {
           }, 400);
         }
       } else {
+        const derivedTrack = categoryToTrack(academicSetup.studentCategory);
         const { data, error } = await supabase.auth.signUp({
           email: normalizedEmail,
           password,
@@ -133,11 +150,22 @@ export default function Login() {
             emailRedirectTo: `${origin}/auth/callback?next=/dashboard`,
             data: {
               name: name || "Student",
-              track,
-              university: schoolName.trim(),
-              class_level: track === "exam_prep" ? classLevel : "",
-              target_exam: track === "exam_prep" ? targetExam : "",
-            }
+              track: derivedTrack,
+              student_category: academicSetup.studentCategory,
+              institution_id: academicSetup.institutionId,
+              programme_id: academicSetup.programmeId,
+              university: academicSetup.institutionName.trim(),
+              class_level:
+                derivedTrack === "exam_prep" ? academicSetup.academicLevel : "",
+              academic_level: academicSetup.academicLevel,
+              target_exam:
+                derivedTrack === "exam_prep" ? academicSetup.targetExam : "",
+              gpa_scale: academicSetup.gpaScale,
+              current_gpa: academicSetup.currentGpa,
+              target_gpa: academicSetup.targetGpa,
+              completed_credits: academicSetup.completedCredits,
+              remaining_credits: academicSetup.remainingCredits,
+            },
           },
         });
 
@@ -302,73 +330,12 @@ export default function Login() {
                     required
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-foreground/80" htmlFor="education-track">
-                    Education level
-                  </label>
-                  <select
-                    id="education-track"
-                    value={track}
-                    onChange={(e) => setTrack(e.target.value as "university" | "exam_prep")}
-                    className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all font-medium text-foreground dark:bg-zinc-900"
-                    required
-                  >
-                    <option value="university">University / tertiary</option>
-                    <option value="exam_prep">Secondary school / exam preparation</option>
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-foreground/80" htmlFor="university">
-                    {track === "university" ? "University / institution" : "School / institution"}
-                  </label>
-                  <input
-                    id="university"
-                    type="text"
-                    value={schoolName}
-                    onChange={(e) => setSchoolName(e.target.value)}
-                    className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all font-medium"
-                    placeholder={track === "university" ? "Your university or institution" : "Your secondary school"}
-                    maxLength={160}
-                    required
-                  />
-                </div>
-                {track === "exam_prep" && (
-                  <>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-foreground/80" htmlFor="class-level">
-                        Class / year
-                      </label>
-                      <select
-                        id="class-level"
-                        value={classLevel}
-                        onChange={(e) => setClassLevel(e.target.value)}
-                        className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all font-medium text-foreground dark:bg-zinc-900"
-                        required
-                      >
-                        <option value="">Choose your class or year</option>
-                        {SECONDARY_CLASS_LEVELS.map((level) => (
-                          <option key={level} value={level}>{level}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-foreground/80" htmlFor="target-exam">
-                        Main exam goal <span className="font-normal text-muted-foreground">(optional)</span>
-                      </label>
-                      <select
-                        id="target-exam"
-                        value={targetExam}
-                        onChange={(e) => setTargetExam(e.target.value)}
-                        className="w-full px-4 py-3 bg-foreground/5 border border-border rounded-xl focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all font-medium text-foreground dark:bg-zinc-900"
-                      >
-                        <option value="">Choose later</option>
-                        {EXAM_PREP_TARGETS.map((exam) => (
-                          <option key={exam} value={exam}>{exam}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                )}
+                <InstitutionPicker
+                  value={academicSetup}
+                  onChange={setAcademicSetup}
+                  compact
+                  allowUnlistedSubmit={false}
+                />
               </>
             )}
 

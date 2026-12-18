@@ -91,6 +91,15 @@ export const tutorRequestSchema = z.object({
     .optional()
     .nullable(),
   low_data_mode: z.boolean().optional(),
+  syllabus_context: z
+    .object({
+      course_title: z.string().max(200),
+      topics: z.array(z.string().max(180)).max(40).default([]),
+      weak_topics: z.array(z.string().max(180)).max(15).default([]),
+      student_category: z.string().max(60).optional(),
+    })
+    .optional()
+    .nullable(),
 });
 
 export const freeSlotSchema = z.object({
@@ -163,3 +172,124 @@ export const adminPublishQuizSchema = z.object({
   duration_seconds: z.number().int().min(60).max(14_400).optional().nullable(),
   create_new_version: z.boolean().default(false),
 });
+
+export const studentCategoryEnum = z.enum([
+  "university",
+  "secondary",
+  "external_exam",
+  "polytechnic",
+  "college_of_education",
+]);
+
+export const patchProfileExtendedSchema = patchProfileSchema.extend({
+  student_category: studentCategoryEnum.optional(),
+  institution_id: z.string().uuid().optional().nullable(),
+  programme_id: z.string().uuid().optional().nullable(),
+  academic_level: z.string().trim().max(60).optional(),
+  semester: z.string().trim().max(60).optional(),
+  completed_credits: z.number().min(0).max(500).optional(),
+  remaining_credits: z.number().min(0).max(500).optional(),
+  target_standing: z.string().trim().max(80).optional(),
+  exam_date: z.string().trim().max(20).optional(),
+  exam_subjects: z.array(z.string().trim().min(1).max(80)).max(15).optional(),
+});
+
+export const submitInstitutionSchema = z.object({
+  name: z.string().trim().min(3).max(200),
+  short_name: z.string().trim().max(40).default(""),
+  category: z.enum([
+    "university",
+    "polytechnic",
+    "college_of_education",
+    "nursing_health",
+    "secondary",
+    "exam_board",
+  ]),
+  ownership: z.enum(["federal", "state", "private", "public", "unknown"]).default("unknown"),
+  state: z.string().trim().min(2).max(60),
+  website: z.string().trim().max(200).default(""),
+});
+
+export const parseSyllabusSchema = z.object({
+  syllabus_id: z.string().uuid().optional(),
+  course_code: z.string().trim().max(40).default(""),
+  course_title: z.string().trim().min(2).max(200),
+  academic_level: z.string().trim().max(60).default(""),
+  institution_id: z.string().uuid().optional().nullable(),
+  source_type: z.enum(["pdf", "docx", "txt", "paste"]).default("paste"),
+  original_filename: z.string().trim().max(200).default(""),
+  raw_text: z.string().trim().min(10).max(120_000),
+});
+
+export const patchSyllabusSchema = z.object({
+  course_code: z.string().trim().max(40).optional(),
+  course_title: z.string().trim().min(2).max(200).optional(),
+  academic_level: z.string().trim().max(60).optional(),
+  topics: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        title: z.string().trim().min(2).max(200),
+        subtopics: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
+        learning_objectives: z.array(z.string().trim().min(1).max(300)).max(20).default([]),
+        prerequisite_topic_ids: z.array(z.string()).max(10).default([]),
+        position: z.number().int().min(0).max(200),
+        is_completed: z.boolean().default(false),
+        needs_review: z.boolean().default(false),
+      })
+    )
+    .min(1)
+    .max(100),
+});
+
+export const generateAdaptiveAssessmentSchema = z.object({
+  mode: z.enum(["diagnostic", "practice", "exam"]),
+  syllabus_id: z.string().uuid().optional().nullable(),
+  topic_titles: z.array(z.string().trim().min(1).max(200)).min(1).max(30),
+  course_title: z.string().trim().min(1).max(200).default("General Course"),
+  student_category: studentCategoryEnum.default("university"),
+  question_count: z.number().int().min(3).max(60).default(10),
+  duration_minutes: z.number().int().min(5).max(240).optional(),
+  objective_pct: z.number().int().min(0).max(100).default(100),
+  theory_pct: z.number().int().min(0).max(100).default(0),
+  difficulty: z.enum(["adaptive", "easy", "medium", "hard"]).default("adaptive"),
+  target_exam: z.string().trim().max(60).optional(),
+});
+
+export const submitAdaptiveProgressSchema = z.object({
+  course_title: z.string().trim().min(1).max(200),
+  mode: z.enum(["diagnostic", "practice", "exam"]),
+  results: z
+    .array(
+      z.object({
+        topic_key: z.string().trim().min(1).max(160),
+        topic_title: z.string().trim().min(1).max(200),
+        correct: z.boolean(),
+        confidence: z.number().int().min(1).max(5).optional(),
+        question_prompt: z.string().trim().max(2000).optional(),
+        correct_answer_summary: z.string().trim().max(1000).optional(),
+        misconception_note: z.string().trim().max(500).optional(),
+      })
+    )
+    .min(1)
+    .max(100),
+});
+
+export const createStudentGoalSchema = z.object({
+  student_category: studentCategoryEnum,
+  goal_type: z.enum(["cgpa", "exam_score", "subject_grades", "weekly_hours"]).default("cgpa"),
+  target_value: z.string().trim().min(1).max(40),
+  current_value: z.string().trim().max(40).default("0"),
+  completed_credits: z.number().min(0).max(500).default(0),
+  remaining_credits: z.number().min(0).max(500).default(30),
+  exam_date: z.string().trim().max(20).default(""),
+  weekly_hours: z.number().int().min(1).max(80).default(10),
+  subject_targets: z.record(z.string(), z.string()).default({}),
+  assumptions: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const reviewRevisionItemSchema = z.object({
+  item_id: z.string().min(1),
+  quality: z.number().int().min(0).max(5),
+});
+

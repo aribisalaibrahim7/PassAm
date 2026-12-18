@@ -28,11 +28,20 @@ export async function POST(req: Request) {
   const parsed = tutorRequestSchema.safeParse(body);
   if (!parsed.success) return handleZodError(parsed.error);
 
-  const { conversation_id, messages, subject_id, topic_id, surveyProfile, low_data_mode } = parsed.data;
+  const {
+    conversation_id,
+    messages,
+    subject_id,
+    topic_id,
+    surveyProfile,
+    low_data_mode,
+    syllabus_context,
+  } = parsed.data;
   const trimmedMessages = trimTutorHistory(messages, 20);
   const systemPrompt = buildTutorSystemPrompt({
     surveyProfile,
     lowDataMode: low_data_mode,
+    syllabusContext: syllabus_context,
   });
 
   const latestUserMessage = [...trimmedMessages].reverse().find((m) => m.role === "user");

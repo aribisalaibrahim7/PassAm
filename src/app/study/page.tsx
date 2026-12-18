@@ -7,15 +7,19 @@ import {
   isSurveyProfile,
   mergeDemoProfileStorage,
   parseOfflineChatSessions,
+  readDemoProfileStorage,
   readDemoSurveyStorage,
+  readLocalSyllabi,
+  readLocalTopicMastery,
   readOfflineChatSessions,
   type OfflineChatMessage,
   type OfflineChatSession,
   type SurveyProfile,
 } from "@/utils/demo-storage";
+import type { SyllabusDocumentRecord, TopicMasteryRecord } from "@/types/database";
 import {
   Mic, Send, Paperclip, Loader2, Square, FileText, Image as ImageIcon, X, Check,
-  BrainCircuit, Sparkles, StopCircle, Trash2, Plus, Menu,
+  BrainCircuit, StopCircle, Trash2, Plus, Menu,
   Pencil, MessageSquare, Wifi,
 } from "lucide-react";
 import { AIResponseContent } from "@/components/ai-response-content";
@@ -60,6 +64,10 @@ export default function StudyHub() {
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [lowDataMode, setLowDataMode] = useState(false);
+  const [syllabi, setSyllabi] = useState<SyllabusDocumentRecord[]>([]);
+  const [activeSyllabusId, setActiveSyllabusId] = useState<string>("");
+  const [weakTopics, setWeakTopics] = useState<string[]>([]);
+  const [studentCategory, setStudentCategory] = useState<string>("university");
   const abortRef = useRef<AbortController | null>(null);
 
   // Handle sidebar responsive visibility on screen changes
@@ -144,33 +152,65 @@ export default function StudyHub() {
   useEffect(() => {
     (async () => {
       try {
-        const requestedSessionId =
+        const searchParams =
           typeof window !== "undefined"
-            ? new URLSearchParams(window.location.search).get("session")
+            ? new URLSearchParams(window.location.search)
             : null;
+        const requestedSessionId = searchParams?.get("session") ?? null;
+        const requestedSyllabusId = searchParams?.get("syllabusId") ?? "";
+        const requestedTopic = searchParams?.get("topic") ?? "";
+
+        const localSyllabi = readLocalSyllabi();
+        if (localSyllabi.length > 0) {
+          setSyllabi(localSyllabi);
+          setActiveSyllabusId(requestedSyllabusId || localSyllabi[0]?.id || "");
+        }
+        const localWeak = readLocalTopicMastery()
+          .filter((m: TopicMasteryRecord) => m.attempts_count > 0 && m.mastery_score < 70)
+          .map((m) => m.topic_title);
+        if (localWeak.length > 0) setWeakTopics(localWeak);
+        if (requestedTopic) {
+          setInput(`Teach me "${requestedTopic}" step by step with one clear Nigerian example.`);
+        }
 
         const supabase = createClient();
         const { data: { user } } = await supabase.auth.getUser();
         let saved: ChatSession[] = [];
         if (user) {
           setIsDemo(false);
+          if (typeof user.user_metadata?.student_category === "string") {
+            setStudentCategory(user.user_metadata.student_category);
+          }
           if (isSurveyProfile(user.user_metadata?.survey_profile)) {
             setUserProfile(user.user_metadata.survey_profile);
           }
           let resolvedLowData = getEffectiveLowDataMode();
           try {
-            const meRes = await fetch("/api/v1/me", { cache: "no-store" });
+            const [meRes, sylRes] = await Promise.all([
+              fetch("/api/v1/me", { cache: "no-store" }),
+              fetch("/api/v1/syllabi", { cache: "no-store" }),
+            ]);
             if (meRes.ok) {
               const mePayload = (await meRes.json()) as {
-                profile?: { low_data_mode?: boolean };
+                profile?: { low_data_mode?: boolean; student_category?: string };
               };
               if (typeof mePayload.profile?.low_data_mode === "boolean") {
                 resolvedLowData = mePayload.profile.low_data_mode;
                 mergeDemoProfileStorage({ lowDataMode: resolvedLowData });
               }
+              if (mePayload.profile?.student_category) {
+                setStudentCategory(mePayload.profile.student_category);
+              }
+            }
+            if (sylRes.ok) {
+              const sData = await sylRes.json();
+              if (Array.isArray(sData.syllabi) && sData.syllabi.length > 0) {
+                setSyllabi(sData.syllabi);
+                setActiveSyllabusId((prev) => prev || requestedSyllabusId || sData.syllabi[0].id);
+              }
             }
           } catch {
-            // Keep cached/browser low-data preference if offline
+            // Keep cached/browser preferences if offline
           }
           setLowDataMode(resolvedLowData);
 
@@ -184,6 +224,8 @@ export default function StudyHub() {
         } else {
           setIsDemo(true);
           setLowDataMode(getEffectiveLowDataMode());
+          const demoStored = readDemoProfileStorage();
+          if (demoStored.studentCategory) setStudentCategory(demoStored.studentCategory);
           const demoSurvey = readDemoSurveyStorage();
           if (isSurveyProfile(demoSurvey.surveyProfile)) {
             setUserProfile(demoSurvey.surveyProfile);
@@ -311,6 +353,7 @@ export default function StudyHub() {
           content: m.content.slice(0, 24_000),
         }));
 
+      const activeSyl = syllabi.find((s) => s.id === activeSyllabusId) ?? null;
       const res = await fetch("/api/v1/ai/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -319,6 +362,16 @@ export default function StudyHub() {
           messages: history,
           surveyProfile: userProfile,
           low_data_mode: lowDataMode,
+          syllabus_context: activeSyl
+            ? {
+                course_title: activeSyl.course_code
+                  ? `${activeSyl.course_code} ${activeSyl.course_title}`
+                  : activeSyl.course_title,
+                topics: (activeSyl.topics ?? []).map((t) => t.title),
+                weak_topics: weakTopics,
+                student_category: studentCategory,
+              }
+            : null,
         }),
         signal: controller.signal,
       });
@@ -395,7 +448,7 @@ export default function StudyHub() {
       setIsStreaming(false);
       abortRef.current = null;
     }
-  }, [isStreaming, activeId, activeSession, userProfile, lowDataMode, persist]);
+  }, [isStreaming, activeId, activeSession, userProfile, lowDataMode, persist, syllabi, activeSyllabusId, weakTopics, studentCategory]);
 
   const toggleLowDataMode = async () => {
     const next = !lowDataMode;
@@ -668,6 +721,21 @@ export default function StudyHub() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {syllabi.length > 0 && (
+              <select
+                value={activeSyllabusId}
+                onChange={(e) => setActiveSyllabusId(e.target.value)}
+                aria-label="Active syllabus context"
+                className="hidden sm:block max-w-[170px] rounded-xl border border-border bg-background/70 px-2.5 py-1.5 text-xs font-semibold text-foreground"
+              >
+                <option value="">General Tutor</option>
+                {syllabi.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.course_code || s.course_title}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={toggleLowDataMode}
@@ -688,9 +756,6 @@ export default function StudyHub() {
             >
               <Plus size={13} /> <span className="hidden sm:inline">New Chat</span>
             </button>
-            <div className="glass px-2.5 py-1.5 rounded-full text-xs font-semibold text-muted-foreground border border-border hidden md:flex items-center gap-1.5">
-              <Sparkles size={11} className="text-primary animate-pulse" /> Rich Output
-            </div>
           </div>
         </div>
 
@@ -793,8 +858,49 @@ export default function StudyHub() {
           </div>
         )}
 
-        {/* Input bar */}
-        <div className="shrink-0">
+        {/* Grounded Quick Tutor Actions + Input bar */}
+        <div className="shrink-0 space-y-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
+            {[
+              {
+                label: "Explain Simply",
+                prompt: "Explain this concept simply using an everyday Nigerian analogy.",
+              },
+              {
+                label: "Step-by-Step",
+                prompt: "Teach me the next topic in my active syllabus step by step, one subtopic at a time.",
+              },
+              {
+                label: "Ask Me Questions",
+                prompt: "Quiz me interactively with 3 short questions on this topic, waiting for my answers one by one.",
+              },
+              {
+                label: "Explain My Mistakes",
+                prompt:
+                  weakTopics.length > 0
+                    ? `Help me fix common mistakes in my weak topics: ${weakTopics.slice(0, 3).join(", ")}.`
+                    : "Show me the most common mistakes students make in this topic and how to avoid them.",
+              },
+              {
+                label: "Teach Me Again",
+                prompt: "Teach me that again from a fresh angle with a worked example.",
+              },
+              {
+                label: "Summarise Topic",
+                prompt: "Summarise the key definitions, formulas, and exam points in bullet points.",
+              },
+            ].map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={isStreaming}
+                onClick={() => void sendChat(chip.prompt)}
+                className="shrink-0 rounded-lg border border-border/60 bg-background/60 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
           <form onSubmit={handleSubmit} className="flex items-end gap-2 bg-card border border-border p-2 rounded-3xl shadow-sm focus-within:border-primary/50 transition-colors">
             <input type="file" ref={fileInputRef} onChange={handleFileChange}
               accept=".txt,.md,.csv,.json,.log,text/*" className="hidden" />

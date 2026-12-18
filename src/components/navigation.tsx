@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield, MoreHorizontal } from "lucide-react";
+import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield, MoreHorizontal, BookMarked, RefreshCw } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { readCookieProfile } from "@/utils/cookies";
 import {
@@ -144,8 +144,10 @@ export function Navigation() {
 
   const navItems = [
     { name: "Dashboard", href: "/dashboard", icon: Home, mobile: true },
+    { name: "My Curriculum", href: "/curriculum", icon: BookMarked, mobile: false },
     { name: "Study Hub", href: "/study", icon: MessageSquare, mobile: true },
     { name: "Assessments", href: "/assessments", icon: BrainCircuit, mobile: true },
+    { name: "Revision", href: "/revision", icon: RefreshCw, mobile: false },
     { name: "Offline Quizzes", href: "/quizzes", icon: HardDrive, mobile: false },
     { name: "Study Plan", href: "/study-plan", icon: Calendar, mobile: false },
     { name: "Analytics", href: "/analytics", icon: BarChart3, mobile: false },

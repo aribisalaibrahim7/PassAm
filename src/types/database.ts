@@ -1,6 +1,23 @@
 export type UserTrack = "university" | "exam_prep";
+export type StudentCategory =
+  | "university"
+  | "secondary"
+  | "external_exam"
+  | "polytechnic"
+  | "college_of_education";
+export type InstitutionCategory =
+  | "university"
+  | "polytechnic"
+  | "college_of_education"
+  | "nursing_health"
+  | "secondary"
+  | "exam_board";
+export type InstitutionOwnership = "federal" | "state" | "private" | "public" | "unknown";
+export type InstitutionRegulator = "NUC" | "NBTE" | "NCCE" | "SUBEB" | "EXAM_BOARD" | "manual";
+
 export type UserRole = "student" | "admin";
 export type QuizMode = "practice" | "exam";
+export type AssessmentExperienceMode = "diagnostic" | "practice" | "exam";
 export type QuizStatus = "draft" | "published" | "archived";
 export type QuizSource = "manual" | "ai";
 export type QuestionType = "objective" | "theory";
@@ -12,12 +29,22 @@ export interface ProfileRow {
   email: string;
   full_name: string;
   track: UserTrack;
+  student_category?: StudentCategory;
+  institution_id?: string | null;
+  programme_id?: string | null;
   university: string;
   class_level: string;
   target_exam: string;
+  academic_level?: string;
+  semester?: string;
   gpa_scale: string;
   current_gpa: string;
   target_gpa: string;
+  completed_credits?: number;
+  remaining_credits?: number;
+  target_standing?: string;
+  exam_date?: string;
+  exam_subjects?: string[];
   timezone: string;
   role: UserRole;
   is_active?: boolean;
@@ -38,6 +65,165 @@ export interface ProfileRow {
   } | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface GradeBand {
+  grade: string;
+  minScore: number;
+  maxScore: number;
+  points: number;
+}
+
+export interface DegreeClassification {
+  label: string;
+  minGpa: number;
+}
+
+export interface GradingProfileRecord {
+  id: string;
+  institution_id: string | null;
+  programme_id: string | null;
+  name: string;
+  max_scale: number;
+  grade_bands: GradeBand[];
+  classifications: DegreeClassification[];
+  effective_session: string;
+  is_verified: boolean;
+}
+
+export interface AcademicProgrammeRecord {
+  id: string;
+  institution_id: string;
+  name: string;
+  faculty: string;
+  department: string;
+  degree_type: string;
+  duration_years: number;
+  level_prefix: string;
+  is_verified: boolean;
+}
+
+export interface InstitutionRecord {
+  id: string;
+  name: string;
+  short_name: string;
+  aliases: string[];
+  category: InstitutionCategory;
+  ownership: InstitutionOwnership;
+  state: string;
+  regulator: InstitutionRegulator;
+  website: string;
+  is_verified: boolean;
+  source_url?: string;
+  last_synced_at?: string | null;
+}
+
+export interface SyllabusTopicRecord {
+  id: string;
+  syllabus_id: string;
+  parent_topic_id: string | null;
+  title: string;
+  subtopics: string[];
+  learning_objectives: string[];
+  prerequisite_topic_ids: string[];
+  position: number;
+  confidence: number;
+  needs_review: boolean;
+  is_completed: boolean;
+}
+
+export interface SyllabusDocumentRecord {
+  id: string;
+  user_id?: string;
+  institution_id: string | null;
+  academic_level: string;
+  course_code: string;
+  course_title: string;
+  source_type: "pdf" | "docx" | "txt" | "paste";
+  original_filename: string;
+  raw_text: string;
+  extraction_confidence: number;
+  extraction_warnings: string[];
+  approval_status: "draft" | "approved" | "archived";
+  version: number;
+  created_at: string;
+  updated_at: string;
+  topics?: SyllabusTopicRecord[];
+}
+
+export interface TopicMasteryRecord {
+  topic_key: string;
+  syllabus_topic_id: string | null;
+  topic_id: string | null;
+  topic_title: string;
+  course_title: string;
+  mastery_score: number;
+  attempts_count: number;
+  correct_count: number;
+  evidence_sessions: number;
+  avg_confidence: number;
+  current_difficulty: QuestionDifficulty;
+  is_mastered: boolean;
+  misconceptions: string[];
+  last_assessed_at: string | null;
+}
+
+export interface LearningRecommendationRecord {
+  id: string;
+  topic_key: string;
+  action_type:
+    | "prerequisite_review"
+    | "guided_lesson"
+    | "practice_quiz"
+    | "spaced_revision"
+    | "timed_exam"
+    | "challenge_problem";
+  title: string;
+  reason: string;
+  priority: number;
+  estimated_minutes: number;
+  status: "pending" | "completed" | "dismissed";
+}
+
+export interface RevisionScheduleItem {
+  id: string;
+  item_type: "topic" | "flashcard" | "missed_question";
+  topic_key: string;
+  title: string;
+  front_text: string;
+  back_text: string;
+  ease_factor: number;
+  interval_days: number;
+  repetitions: number;
+  missed_count: number;
+  due_at: string;
+  last_reviewed_at: string | null;
+}
+
+export interface AssessmentBlueprintRecord {
+  id: string;
+  name: string;
+  student_category: StudentCategory;
+  objective_pct: number;
+  theory_pct: number;
+  question_count: number;
+  duration_minutes: number;
+  rules: Record<string, unknown>;
+}
+
+export interface StudentGoalRecord {
+  id: string;
+  student_category: StudentCategory;
+  goal_type: "cgpa" | "exam_score" | "subject_grades" | "weekly_hours";
+  target_value: string;
+  current_value: string;
+  completed_credits: number;
+  remaining_credits: number;
+  exam_date: string;
+  weekly_hours: number;
+  subject_targets: Record<string, string>;
+  assumptions: Record<string, unknown>;
+  status: "active" | "achieved" | "archived";
 }
 
 export interface SubjectRow {

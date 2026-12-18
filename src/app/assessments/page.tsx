@@ -1,17 +1,54 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
-import { BrainCircuit, Clock, ChevronRight, CheckCircle2, Sparkles, Loader2, X, Award, RotateCcw, AlertTriangle, History, BookOpenCheck, Flame, BookCopy, Calendar, ChevronLeft, Check } from "lucide-react";
+import {
+  AlertTriangle,
+  Award,
+  BookOpenCheck,
+  BrainCircuit,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Flag,
+  Flame,
+  GraduationCap,
+  HelpCircle,
+  History,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Target,
+  X,
+} from "lucide-react";
 import { calculateStreakUpdate } from "@/utils/streak";
 import { setPassamCookie, buildCookieProfile, readCookieProfile } from "@/utils/cookies";
 import {
-  readDemoProfileStorage,
+  mergeDemoArraysStorage,
   mergeDemoProfileStorage,
   readDemoArraysStorage,
-  mergeDemoArraysStorage,
+  readDemoProfileStorage,
+  readLocalRevisionQueue,
+  readLocalSyllabi,
+  readLocalTopicMastery,
+  writeLocalRevisionQueue,
+  writeLocalTopicMastery,
   type DemoArraysStorage,
 } from "@/utils/demo-storage";
+import { batchApplyMasterySignals } from "@/lib/adaptive/mastery-engine";
+import { createMissedQuestionRevisionItem } from "@/lib/adaptive/revision-engine";
+import { getBlueprintsForCategory } from "@/lib/assessments/blueprints";
+import type {
+  AssessmentExperienceMode,
+  QuestionDifficulty,
+  StudentCategory,
+  SyllabusDocumentRecord,
+} from "@/types/database";
 
 type AssessmentAttempt = NonNullable<DemoArraysStorage["quizAttempts"]>[number] & {
   created_at?: string;
@@ -22,9 +59,11 @@ type AssessmentUser = {
   name: string;
   email: string | null;
   university: string;
+  studentCategory: StudentCategory;
   targetGpa: string;
   currentGpa: string;
   gpaScale?: string;
+  targetExam?: string;
   studyStreak: number;
   lastStudyDate: string;
   cardsMastered: number;
@@ -32,6 +71,20 @@ type AssessmentUser = {
   recentSessions: AssessmentSession[];
   isDemo: boolean;
 };
+
+interface InteractiveQuestion {
+  id: string;
+  topic_title: string;
+  type: "objective" | "theory";
+  difficulty: QuestionDifficulty;
+  prompt: string;
+  options: string[];
+  hint?: string;
+  correct_option: number | null;
+  sample_answer: string | null;
+  rubric_points?: string[];
+  explanation: string;
+}
 
 function normalizeAttempt(value: unknown): AssessmentAttempt {
   const raw =
@@ -66,7 +119,7 @@ function normalizeAttempt(value: unknown): AssessmentAttempt {
     (typeof raw.type === "string" && raw.type) ||
     (typeof raw.title === "string" && raw.title.startsWith("Deck Review:")
       ? "Flashcards"
-      : "Lesson");
+      : "Practice");
 
   return {
     ...raw,
@@ -87,18 +140,25 @@ function normalizeAttempt(value: unknown): AssessmentAttempt {
 export default function Assessments() {
   const [user, setUser] = useState<AssessmentUser | null>(null);
   const [loadingUser, setLoadingUser] = useState(true);
+  const [syllabi, setSyllabi] = useState<SyllabusDocumentRecord[]>([]);
+  const [selectedSyllabusId, setSelectedSyllabusId] = useState<string>("custom");
+  const [selectedTopicFilter, setSelectedTopicFilter] = useState<string>("all");
 
-  // Navigation tab for the main dashboard area: "builder" or "history"
   const [activeSubTab, setActiveSubTab] = useState<"builder" | "history">("builder");
 
   // Form parameters
   const [topic, setTopic] = useState("");
-  const [format, setFormat] = useState<"Flashcards" | "Quiz" | "Test" | "Exam">("Flashcards");
-  const [itemCount, setItemCount] = useState<number>(10);
+  const [format, setFormat] = useState<
+    "Diagnostic" | "Practice" | "Exam" | "Flashcards"
+  >("Practice");
+  const [itemCount, setItemCount] = useState<number>(8);
+  const [difficulty, setDifficulty] = useState<"adaptive" | QuestionDifficulty>("adaptive");
+  const [objectivePct, setObjectivePct] = useState<number>(70);
+  const [durationMinutes, setDurationMinutes] = useState<number>(30);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
 
-  // Live Immersive Dedicated Flashcard State
+  // Flashcards state
   const [activeFlashcardDeck, setActiveFlashcardDeck] = useState<{
     topic: string;
     cards: { front: string; back: string }[];
@@ -107,104 +167,162 @@ export default function Assessments() {
   const [isFlipped, setIsFlipped] = useState(false);
   const [masteredCardsMap, setMasteredCardsMap] = useState<Record<number, boolean>>({});
 
-  // Live Interactive Exam / Test / Quiz State
-  const [activeExam, setActiveExam] = useState<{
+  // Interactive Assessment state (Diagnostic / Practice / Exam)
+  const [activeAssessment, setActiveAssessment] = useState<{
     title: string;
-    questions: {
-      q: string;
-      type: "objective" | "theory";
-      options?: string[];
-      answer?: number;
-      sampleAnswer?: string;
-      explanation: string;
-    }[];
+    mode: AssessmentExperienceMode;
+    examToken?: string;
+    sourceLabel: string;
+    questions: InteractiveQuestion[];
   } | null>(null);
-
-  // Answer tracking
-  const [examSelections, setExamSelections] = useState<number[]>([]); // For objectives
-  const [theoryAnswers, setTheoryAnswers] = useState<string[]>([]); // For typed short-answers
-  const [selfGradingScore, setSelfGradingScore] = useState<boolean[]>([]); // User checks if theory answers are correct
+  const [examSelections, setExamSelections] = useState<number[]>([]);
+  const [theoryAnswers, setTheoryAnswers] = useState<string[]>([]);
+  const [confidenceRatings, setConfidenceRatings] = useState<number[]>([]);
+  const [hintsShown, setHintsShown] = useState<Record<number, boolean>>({});
+  const [flaggedReview, setFlaggedReview] = useState<Record<number, boolean>>({});
+  const [instantChecked, setInstantChecked] = useState<Record<number, boolean>>({});
+  const [selfGradingScore, setSelfGradingScore] = useState<boolean[]>([]);
   const [examSubmitted, setExamSubmitted] = useState(false);
   const [examScore, setExamScore] = useState(0);
   const [lastAttemptId, setLastAttemptId] = useState<string | null>(null);
+  const [submittingExam, setSubmittingExam] = useState(false);
 
-  // Time-based Test States
+  // Timer for Exam mode
   const [secondsRemaining, setSecondsRemaining] = useState<number>(0);
   const timerStartedRef = useRef(false);
   const submitAssessmentRef = useRef<(() => Promise<void>) | null>(null);
 
-  // Sync / Success status alert
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
-  // Fetch student account metadata
-  const fetchStudentProfile = async () => {
-    try {
-      const supabase = createClient();
-      const { data: { user: authUser } } = await supabase.auth.getUser();
-
-      if (authUser) {
-        // Fetch quiz attempts & recent sessions from dedicated Supabase tables
-        const { data: dbAttempts } = await supabase
-          .from("quiz_attempts")
-          .select("*")
-          .order("time", { ascending: false });
-
-        const { data: dbSessions } = await supabase
-          .from("recent_sessions")
-          .select("*")
-          .order("created_at", { ascending: false });
-
-        setUser({
-          name: authUser.user_metadata?.name || authUser.email?.split("@")[0] || "Student",
-          email: authUser.email ?? null,
-          university: authUser.user_metadata?.university || "",
-          targetGpa: authUser.user_metadata?.target_gpa || "0.00",
-          currentGpa: authUser.user_metadata?.current_gpa || "0.00",
-          studyStreak: authUser.user_metadata?.study_streak ?? 0,
-          lastStudyDate: authUser.user_metadata?.last_study_date || "",
-          cardsMastered: authUser.user_metadata?.cards_mastered ?? 0,
-          quizAttempts: (dbAttempts || []).map(normalizeAttempt),
-          recentSessions: dbSessions || [],
-          isDemo: false,
-        });
-      } else {
-        // Read identity from cookie (abbreviated keys handled by readCookieProfile)
-        const cp = readCookieProfile();
-        const lsProfile = readDemoProfileStorage();
-        const lsArrays = readDemoArraysStorage();
-
-        setUser({
-          name: lsProfile.name || cp.name,
-          email: "student@passam.app",
-          university: lsProfile.university ?? cp.university,
-          targetGpa: lsProfile.targetGpa ?? cp.targetGpa,
-          currentGpa: lsProfile.currentGpa ?? cp.currentGpa,
-          gpaScale: lsProfile.gpaScale ?? cp.gpaScale,
-          studyStreak: lsProfile.studyStreak ?? 0,
-          lastStudyDate: lsProfile.lastStudyDate ?? "",
-          cardsMastered: lsProfile.cardsMastered ?? 0,
-          quizAttempts: (lsArrays.quizAttempts || []).map(normalizeAttempt),
-          recentSessions: lsArrays.recentSessions || [],
-          isDemo: true,
-        });
-      }
-    } catch (err) {
-      console.error("Error fetching profile on assessments page:", err);
-    } finally {
-      setLoadingUser(false);
-    }
-  };
-
   useEffect(() => {
-    // This starts an async Supabase/local-storage load; state changes happen after the external read completes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchStudentProfile();
+    let active = true;
+    (async () => {
+      try {
+        const localSyl = readLocalSyllabi();
+        if (active) setSyllabi(localSyl);
+
+        // Apply URL query overrides safely after mount
+        if (typeof window !== "undefined") {
+          const sp = new URLSearchParams(window.location.search);
+          const qMode = sp.get("mode");
+          const qSylId = sp.get("syllabusId");
+          const qTopic = sp.get("topic");
+          if (qMode === "diagnostic") setFormat("Diagnostic");
+          else if (qMode === "exam") setFormat("Exam");
+          else if (qMode === "practice") setFormat("Practice");
+          else if (qMode === "flashcards") setFormat("Flashcards");
+
+          if (qSylId) {
+            setSelectedSyllabusId(qSylId);
+            const matched = localSyl.find((s) => s.id === qSylId);
+            if (matched) setTopic(matched.course_title);
+          }
+          if (qTopic) {
+            setTopic(qTopic);
+          }
+        }
+
+        const supabase = createClient();
+        const {
+          data: { user: authUser },
+        } = await supabase.auth.getUser();
+
+        if (authUser) {
+          const [attemptsRes, sessionsRes, sylRes] = await Promise.all([
+            supabase
+              .from("quiz_attempts")
+              .select("*")
+              .order("time", { ascending: false }),
+            supabase
+              .from("recent_sessions")
+              .select("*")
+              .order("created_at", { ascending: false }),
+            fetch("/api/v1/syllabi", { cache: "no-store" }).catch(() => null),
+          ]);
+
+          if (sylRes && sylRes.ok) {
+            const sData = await sylRes.json();
+            if (active && Array.isArray(sData.syllabi) && sData.syllabi.length > 0) {
+              setSyllabi(sData.syllabi);
+            }
+          }
+
+          const category = (authUser.user_metadata?.student_category ??
+            "university") as StudentCategory;
+          const defaultBp = getBlueprintsForCategory(category)[0];
+
+          if (active) {
+            setObjectivePct(defaultBp.objective_pct);
+            setDurationMinutes(defaultBp.duration_minutes);
+            setUser({
+              name:
+                authUser.user_metadata?.name ||
+                authUser.email?.split("@")[0] ||
+                "Student",
+              email: authUser.email ?? null,
+              university: authUser.user_metadata?.university || "",
+              studentCategory: category,
+              targetGpa: authUser.user_metadata?.target_gpa || "0.00",
+              currentGpa: authUser.user_metadata?.current_gpa || "0.00",
+              targetExam: authUser.user_metadata?.target_exam || "",
+              studyStreak: authUser.user_metadata?.study_streak ?? 0,
+              lastStudyDate: authUser.user_metadata?.last_study_date || "",
+              cardsMastered: authUser.user_metadata?.cards_mastered ?? 0,
+              quizAttempts: (attemptsRes.data || []).map(normalizeAttempt),
+              recentSessions: sessionsRes.data || [],
+              isDemo: false,
+            });
+          }
+        } else {
+          const cp = readCookieProfile();
+          const lsProfile = readDemoProfileStorage();
+          const lsArrays = readDemoArraysStorage();
+          const category: StudentCategory =
+            lsProfile.studentCategory ??
+            (cp.track === "exam_prep" ? "secondary" : "university");
+          const defaultBp = getBlueprintsForCategory(category)[0];
+
+          if (active) {
+            setObjectivePct(defaultBp.objective_pct);
+            setDurationMinutes(defaultBp.duration_minutes);
+            setUser({
+              name: lsProfile.name || cp.name,
+              email: "student@passam.app",
+              university: lsProfile.university ?? cp.university,
+              studentCategory: category,
+              targetGpa: lsProfile.targetGpa ?? cp.targetGpa,
+              currentGpa: lsProfile.currentGpa ?? cp.currentGpa,
+              gpaScale: lsProfile.gpaScale ?? cp.gpaScale,
+              targetExam: lsProfile.targetExam ?? cp.targetExam,
+              studyStreak: lsProfile.studyStreak ?? 0,
+              lastStudyDate: lsProfile.lastStudyDate ?? "",
+              cardsMastered: lsProfile.cardsMastered ?? 0,
+              quizAttempts: (lsArrays.quizAttempts || []).map(normalizeAttempt),
+              recentSessions: lsArrays.recentSessions || [],
+              isDemo: true,
+            });
+          }
+        }
+      } catch (err) {
+        console.error("Error fetching profile on assessments page:", err);
+      } finally {
+        if (active) setLoadingUser(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Sync streaks and completed grades back to Supabase/Demo
-  const saveAssessmentMetrics = async (newQuizAttempt?: AssessmentAttempt, cardsCount?: number) => {
-    if (!user) return;
+  const selectedSyllabus =
+    syllabi.find((s) => s.id === selectedSyllabusId) ?? null;
 
+  const saveAssessmentMetrics = async (
+    newQuizAttempt?: AssessmentAttempt,
+    cardsCount?: number
+  ) => {
+    if (!user) return;
     const { streak: newStreak, lastStudyDate: newDate } = calculateStreakUpdate(
       user.studyStreak,
       user.lastStudyDate
@@ -213,54 +331,51 @@ export default function Assessments() {
     const attemptWithId = newQuizAttempt
       ? {
           ...newQuizAttempt,
-          id:
-            newQuizAttempt.id ||
-            (typeof crypto !== "undefined" && crypto.randomUUID
-              ? crypto.randomUUID()
-              : `attempt-${Date.now()}`),
+          id: newQuizAttempt.id || crypto.randomUUID(),
         }
       : undefined;
 
     const updatedAttempts = attemptWithId
       ? [attemptWithId, ...(user.quizAttempts || [])]
-      : (user.quizAttempts || []);
+      : user.quizAttempts || [];
 
     const updatedSessions = attemptWithId
       ? [
           {
-            id: "session-" + Date.now(),
-            course: attemptWithId.title.split(":")[0] || "Quiz",
+            id: "session-" + crypto.randomUUID(),
+            course: attemptWithId.title.split(":")[0] || "Assessment",
             title: attemptWithId.title,
             detail: `Graded ${attemptWithId.grade} (${attemptWithId.score}/${attemptWithId.total})`,
             time: "Just now",
           },
-          ...(user.recentSessions || [])
+          ...(user.recentSessions || []),
         ]
-      : (user.recentSessions || []);
+      : user.recentSessions || [];
 
     try {
       if (user.isDemo) {
-        // Merge safely so identity fields and upcomingEvents are never overwritten
         mergeDemoArraysStorage({
           quizAttempts: updatedAttempts.slice(0, 50),
           recentSessions: updatedSessions.slice(0, 10),
         });
-
         mergeDemoProfileStorage({
           studyStreak: newStreak,
           lastStudyDate: newDate,
           cardsMastered: newCardsMastered,
         });
-
-        // Cookie stores identity only (abbreviated keys, ~150 B)
-        setPassamCookie("passam_demo_profile", JSON.stringify(buildCookieProfile({
-          name: user.name,
-          university: user.university,
-          targetGpa: user.targetGpa,
-          currentGpa: user.currentGpa,
-          gpaScale: user.gpaScale,
-        })), 7);
-
+        setPassamCookie(
+          "passam_demo_profile",
+          JSON.stringify(
+            buildCookieProfile({
+              name: user.name,
+              university: user.university,
+              targetGpa: user.targetGpa,
+              currentGpa: user.currentGpa,
+              gpaScale: user.gpaScale,
+            })
+          ),
+          7
+        );
         if (attemptWithId) setLastAttemptId(attemptWithId.id);
         setUser((prev) =>
           prev
@@ -274,43 +389,40 @@ export default function Assessments() {
               }
             : prev
         );
-        setSaveStatus("Activity graded and saved in Demo session!");
+        setSaveStatus("Graded, mastery updated, and saved offline in Demo session.");
       } else {
         const supabase = createClient();
-        const { data: { user: authUser } } = await supabase.auth.getUser();
+        const {
+          data: { user: authUser },
+        } = await supabase.auth.getUser();
         if (!authUser) throw new Error("Not authenticated");
 
-        // 1. Update slim profile fields in auth metadata
-        const { error: profileErr } = await supabase.auth.updateUser({
+        await supabase.auth.updateUser({
           data: {
             study_streak: newStreak,
             last_study_date: newDate,
             cards_mastered: newCardsMastered,
-          }
+          },
         });
-        if (profileErr) throw profileErr;
 
-        // 2. Save new quiz attempt if present to table
         if (attemptWithId) {
-          const { error: attemptErr } = await supabase.from("quiz_attempts").insert({
+          await supabase.from("quiz_attempts").insert({
             id: attemptWithId.id,
             user_id: authUser.id,
             course: attemptWithId.course || attemptWithId.title.split(":")[0] || "Quiz",
             title: attemptWithId.title,
-            type: attemptWithId.type || "Quiz",
+            type: attemptWithId.type || "Practice",
             grade: attemptWithId.grade,
             score: attemptWithId.score,
             total: attemptWithId.total,
             percentage: attemptWithId.percentage,
           });
-          if (attemptErr) throw attemptErr;
           setLastAttemptId(attemptWithId.id);
         }
 
-        // 3. Save new session to recent sessions table if present
         if (attemptWithId && updatedSessions.length > 0) {
           const latestSession = updatedSessions[0];
-          const { error: sessionErr } = await supabase.from("recent_sessions").insert({
+          await supabase.from("recent_sessions").insert({
             id: latestSession.id,
             user_id: authUser.id,
             course: latestSession.course,
@@ -318,7 +430,6 @@ export default function Assessments() {
             detail: latestSession.detail,
             time: latestSession.time,
           });
-          if (sessionErr) throw sessionErr;
         }
 
         setUser((prev) =>
@@ -333,51 +444,99 @@ export default function Assessments() {
               }
             : prev
         );
-        setSaveStatus("Activity synchronized with Supabase database tables!");
+        setSaveStatus("Graded and synced with your mastery & revision queue!");
       }
-      setTimeout(() => setSaveStatus(null), 3500);
+      setTimeout(() => setSaveStatus(null), 4000);
     } catch (err) {
       console.error("Failed to sync metrics:", err);
     }
   };
 
-  // Live Timer Countdown handler for time-based Tests
-  const startTimer = (seconds: number) => {
-    timerStartedRef.current = true;
-    setSecondsRemaining(seconds);
-  };
-
+  // Timer countdown for Exam mode
   useEffect(() => {
-    if (!activeExam || format !== "Test" || examSubmitted || !timerStartedRef.current) {
+    if (
+      !activeAssessment ||
+      activeAssessment.mode !== "exam" ||
+      examSubmitted ||
+      !timerStartedRef.current
+    ) {
       return;
     }
 
     const timer = window.setTimeout(() => {
       if (secondsRemaining <= 1) {
         timerStartedRef.current = false;
-        setSaveStatus("Time has run out — your written test was auto-submitted.");
+        setSaveStatus("Time expired — your exam simulation was auto-submitted.");
         void submitAssessmentRef.current?.();
         return;
       }
-
-      setSecondsRemaining(secondsRemaining - 1);
+      setSecondsRemaining((s) => s - 1);
     }, 1000);
 
     return () => window.clearTimeout(timer);
-  }, [activeExam, format, examSubmitted, secondsRemaining]);
+  }, [activeAssessment, examSubmitted, secondsRemaining]);
 
-  // AI Active recall assessment generation triggers
+  const resolveTopicInputs = (): { courseTitle: string; topicTitles: string[] } => {
+    if (selectedSyllabus && (selectedSyllabus.topics?.length ?? 0) > 0) {
+      const courseTitle = selectedSyllabus.course_code
+        ? `${selectedSyllabus.course_code} · ${selectedSyllabus.course_title}`
+        : selectedSyllabus.course_title;
+
+      if (selectedTopicFilter !== "all") {
+        return { courseTitle, topicTitles: [selectedTopicFilter] };
+      }
+      return {
+        courseTitle,
+        topicTitles: (selectedSyllabus.topics ?? []).map((t) => t.title),
+      };
+    }
+
+    const cleanTopic = topic.trim() || "General Studies";
+    return { courseTitle: cleanTopic, topicTitles: [cleanTopic] };
+  };
+
+  const startAssessmentSession = (payload: {
+    title: string;
+    mode: AssessmentExperienceMode;
+    examToken?: string;
+    sourceLabel?: string;
+    durationSeconds?: number | null;
+    questions: InteractiveQuestion[];
+  }) => {
+    setActiveAssessment({
+      title: payload.title,
+      mode: payload.mode,
+      examToken: payload.examToken,
+      sourceLabel: payload.sourceLabel ?? "AI-Generated Practice",
+      questions: payload.questions,
+    });
+    setExamSelections(new Array(payload.questions.length).fill(-1));
+    setTheoryAnswers(new Array(payload.questions.length).fill(""));
+    setConfidenceRatings(new Array(payload.questions.length).fill(3));
+    setHintsShown({});
+    setFlaggedReview({});
+    setInstantChecked({});
+    setSelfGradingScore(new Array(payload.questions.length).fill(false));
+    setExamSubmitted(false);
+    setExamScore(0);
+
+    if (payload.mode === "exam") {
+      timerStartedRef.current = true;
+      setSecondsRemaining(payload.durationSeconds ?? durationMinutes * 60);
+    } else {
+      timerStartedRef.current = false;
+    }
+  };
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!topic.trim()) return;
+    const { courseTitle, topicTitles } = resolveTopicInputs();
+    if (!courseTitle.trim()) return;
 
     setIsGenerating(true);
     setGenerationError(null);
     setActiveFlashcardDeck(null);
-    setActiveExam(null);
-    setIsFlipped(false);
-    setActiveCardIndex(0);
-    setMasteredCardsMap({});
+    setActiveAssessment(null);
     setExamSubmitted(false);
     setLastAttemptId(null);
 
@@ -386,255 +545,327 @@ export default function Assessments() {
         const res = await fetch("/api/generate-flashcards", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ topic, count: itemCount }),
+          body: JSON.stringify({
+            topic: topicTitles.slice(0, 3).join(", "),
+            count: itemCount,
+          }),
         });
-
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Failed to generate flashcards");
-        }
-        if (data.flashcards && data.flashcards.length > 0) {
-          // Open dynamic flashcards immersive page modal
-          setActiveFlashcardDeck({
-            topic: topic,
-            cards: data.flashcards
-          });
+        if (!res.ok) throw new Error(data.error || "Failed to generate flashcards.");
+        if (data.flashcards?.length > 0) {
+          setActiveFlashcardDeck({ topic: courseTitle, cards: data.flashcards });
           setActiveCardIndex(0);
           setIsFlipped(false);
           setMasteredCardsMap({});
           await saveAssessmentMetrics(undefined, data.flashcards.length);
         }
-      } else {
-        // Fetch Quiz/Test/Exam matching count parameters
-        const res = await fetch("/api/generate-exam", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ topic, type: format, count: itemCount }),
-        });
-
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Failed to generate assessment");
-        }
-        if (data.exam) {
-          setActiveExam(data.exam);
-
-          // Pre-populate empty buffers
-          setExamSelections(new Array(data.exam.questions.length).fill(-1));
-          setTheoryAnswers(new Array(data.exam.questions.length).fill(""));
-          setSelfGradingScore(new Array(data.exam.questions.length).fill(false));
-          setExamSubmitted(false);
-          setExamScore(0);
-
-          // If Test format, trigger live count-down timer (2 minutes per short-answer question)
-          if (format === "Test") {
-            startTimer(itemCount * 120); // E.g., 5 questions * 120 seconds = 10 minutes
-          } else {
-            timerStartedRef.current = false;
-          }
-        }
+        return;
       }
-    } catch (error) {
-      console.error("Recall generation failed:", error);
-      const errMsg = error instanceof Error ? error.message : "Failed to generate dynamic assessment.";
-      setGenerationError(`${errMsg} Check your MTN/Glo network or API configuration and retry.`);
+
+      const category = user?.studentCategory ?? "university";
+      const endpoint =
+        format === "Diagnostic"
+          ? "/api/v1/diagnostics/generate"
+          : format === "Practice"
+            ? "/api/v1/assessments/adaptive"
+            : "/api/v1/exams/generate";
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: format.toLowerCase(),
+          syllabus_id: selectedSyllabus?.id ?? null,
+          topic_titles: topicTitles,
+          course_title: courseTitle,
+          student_category: category,
+          question_count: itemCount,
+          duration_minutes: durationMinutes,
+          objective_pct: format === "Diagnostic" ? 100 : objectivePct,
+          theory_pct: format === "Diagnostic" ? 0 : 100 - objectivePct,
+          difficulty: format === "Diagnostic" ? "adaptive" : difficulty,
+          target_exam: user?.targetExam || undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.questions)) {
+        throw new Error(data?.error?.message || "Failed to generate assessment.");
+      }
+
+      startAssessmentSession({
+        title: data.title,
+        mode: format.toLowerCase() as AssessmentExperienceMode,
+        examToken: data.examToken,
+        sourceLabel: data.sourceLabel,
+        durationSeconds: data.durationSeconds,
+        questions: data.questions,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to generate assessment.";
+      setGenerationError(`${msg} Check your connection or try a smaller question count.`);
     } finally {
       setIsGenerating(false);
     }
   };
 
-  // Submit and grade objectives + short-written answers
+  const applyAdaptiveFeedbackLoop = async (
+    courseTitle: string,
+    mode: AssessmentExperienceMode,
+    gradedQuestions: InteractiveQuestion[],
+    selections: number[],
+    theoryFlags: boolean[]
+  ) => {
+    const results = gradedQuestions.map((q, idx) => {
+      const isCorrect =
+        q.type === "objective"
+          ? selections[idx] === q.correct_option
+          : Boolean(theoryFlags[idx]);
+      const topicSlug = q.topic_title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      const matchedSylTopic = selectedSyllabus?.topics?.find(
+        (t) => t.title.toLowerCase() === q.topic_title.toLowerCase()
+      );
+      const topicKey =
+        selectedSyllabus && matchedSylTopic
+          ? `syllabus:${selectedSyllabus.id}:${matchedSylTopic.id}`
+          : `topic:${topicSlug}`;
+
+      return {
+        topic_key: topicKey,
+        topic_title: q.topic_title,
+        correct: isCorrect,
+        confidence: confidenceRatings[idx] ?? 3,
+        question_prompt: q.prompt,
+        correct_answer_summary:
+          q.type === "objective" && typeof q.correct_option === "number"
+            ? `${q.options[q.correct_option] ?? ""} — ${q.explanation}`
+            : `${q.sample_answer ?? ""} — ${q.explanation}`,
+        misconception_note: !isCorrect ? `Missed in ${mode}: ${q.topic_title}` : undefined,
+      };
+    });
+
+    // Update local mastery & revision cache immediately (offline-resilient)
+    const nextMastery = batchApplyMasterySignals(
+      readLocalTopicMastery(),
+      results.map((r) => ({
+        topic_key: r.topic_key,
+        topic_title: r.topic_title,
+        course_title: courseTitle,
+        correct: r.correct,
+        confidence: r.confidence,
+        misconception_note: r.misconception_note,
+      }))
+    );
+    writeLocalTopicMastery(nextMastery);
+
+    const existingQueue = readLocalRevisionQueue();
+    const addedCards = results
+      .filter((r) => !r.correct)
+      .map((r) =>
+        createMissedQuestionRevisionItem({
+          topic_key: r.topic_key,
+          title: `${r.topic_title} (${courseTitle})`,
+          front_text: r.question_prompt,
+          back_text: r.correct_answer_summary,
+        })
+      );
+    if (addedCards.length > 0) {
+      writeLocalRevisionQueue([...addedCards, ...existingQueue]);
+    }
+
+    if (typeof navigator !== "undefined" && navigator.onLine) {
+      try {
+        await fetch("/api/v1/learning/mastery", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ course_title: courseTitle, mode, results }),
+        });
+      } catch {
+        // Offline cache already updated
+      }
+    }
+  };
+
   const submitWrittenAssessment = async () => {
-    if (!activeExam) return;
+    if (!activeAssessment || submittingExam) return;
+    setSubmittingExam(true);
     timerStartedRef.current = false;
 
-    let objectiveScore = 0;
-    const totalScoreable = activeExam.questions.length;
+    try {
+      let gradedQuestions = activeAssessment.questions;
+      const initialSelfGrading = [...selfGradingScore];
+      let totalScore = 0;
 
-    // First, grade all objective/multiple choice questions
-    activeExam.questions.forEach((q, idx) => {
-      if (q.type === "objective" && examSelections[idx] === q.answer) {
-        objectiveScore += 1;
-      }
-    });
-
-    // For theory, check if they typed an answer. Auto-score 1 point for any answer containing
-    // more than 4 words, then open active self-grading options so they can compare and adjust live!
-    let initialTheoryScore = 0;
-    const initialSelfGrading = [...selfGradingScore];
-    activeExam.questions.forEach((q, idx) => {
-      if (q.type === "theory") {
-        const words = (theoryAnswers[idx] || "").trim().split(/\s+/).filter(w => w.length > 0);
-        if (words.length > 4) {
-          initialTheoryScore += 1;
-          initialSelfGrading[idx] = true; // Set self grading default
-        } else {
-          initialSelfGrading[idx] = false;
+      if (activeAssessment.mode === "exam" && activeAssessment.examToken) {
+        const res = await fetch("/api/v1/exams/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            examToken: activeAssessment.examToken,
+            answers: activeAssessment.questions.map((q, idx) => ({
+              questionId: q.id,
+              selectedOption: examSelections[idx] >= 0 ? examSelections[idx] : null,
+              theoryAnswer: theoryAnswers[idx] || "",
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.questions)) {
+          gradedQuestions = data.questions;
+          totalScore = data.score;
+          gradedQuestions.forEach((q, idx) => {
+            if (q.type === "theory") {
+              const words = (theoryAnswers[idx] || "").trim().split(/\s+/).filter(Boolean);
+              initialSelfGrading[idx] = words.length > 4;
+            }
+          });
+          setActiveAssessment((prev) =>
+            prev ? { ...prev, questions: gradedQuestions } : prev
+          );
         }
+      } else {
+        gradedQuestions.forEach((q, idx) => {
+          if (q.type === "objective" && examSelections[idx] === q.correct_option) {
+            totalScore += 1;
+          } else if (q.type === "theory") {
+            const words = (theoryAnswers[idx] || "").trim().split(/\s+/).filter(Boolean);
+            if (words.length > 4) {
+              totalScore += 1;
+              initialSelfGrading[idx] = true;
+            } else {
+              initialSelfGrading[idx] = false;
+            }
+          }
+        });
       }
-    });
 
-    const finalScore = objectiveScore + initialTheoryScore;
-    setExamScore(finalScore);
-    setSelfGradingScore(initialSelfGrading);
-    setExamSubmitted(true);
+      setExamScore(totalScore);
+      setSelfGradingScore(initialSelfGrading);
+      setExamSubmitted(true);
 
-    const percent = totalScoreable > 0 ? Math.round((finalScore / totalScoreable) * 100) : 0;
-    const grade = percent >= 75 ? "A" : percent >= 60 ? "B" : percent >= 45 ? "C" : "F";
+      const total = gradedQuestions.length;
+      const percent = total > 0 ? Math.round((totalScore / total) * 100) : 0;
+      const grade =
+        percent >= 70 ? "A" : percent >= 60 ? "B" : percent >= 50 ? "C" : percent >= 45 ? "D" : "F";
 
-    const attempt = {
-      title: activeExam.title,
-      type: format,
-      score: finalScore,
-      total: totalScoreable,
-      percentage: percent,
-      grade,
-      date: new Date().toLocaleDateString("en-NG", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
-    };
+      await saveAssessmentMetrics(
+        {
+          title: activeAssessment.title,
+          type:
+            activeAssessment.mode === "diagnostic"
+              ? "Diagnostic"
+              : activeAssessment.mode === "exam"
+                ? "Exam"
+                : "Practice",
+          score: totalScore,
+          total,
+          percentage: percent,
+          grade,
+          date: new Date().toLocaleDateString("en-NG", {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        },
+        0
+      );
 
-    await saveAssessmentMetrics(attempt, 0);
+      await applyAdaptiveFeedbackLoop(
+        activeAssessment.title,
+        activeAssessment.mode,
+        gradedQuestions,
+        examSelections,
+        initialSelfGrading
+      );
+    } finally {
+      setSubmittingExam(false);
+    }
   };
 
   useEffect(() => {
     submitAssessmentRef.current = submitWrittenAssessment;
   });
 
-  // Live adjustments when students check/uncheck self-grading boxes for written theory answers
-  const toggleSelfGrade = async (idx: number, isCorrect: boolean) => {
-    if (!examSubmitted || !activeExam) return;
+  const handleRetryWrongAnswers = () => {
+    if (!activeAssessment) return;
+    const missed = activeAssessment.questions.filter((q, idx) => {
+      if (q.type === "objective") return examSelections[idx] !== q.correct_option;
+      return !selfGradingScore[idx];
+    });
+    if (missed.length === 0) return;
 
+    startAssessmentSession({
+      title: `Retry Missed: ${activeAssessment.title}`,
+      mode: "practice",
+      sourceLabel: activeAssessment.sourceLabel,
+      questions: missed,
+    });
+  };
+
+  const toggleSelfGrade = async (idx: number, isCorrect: boolean) => {
+    if (!examSubmitted || !activeAssessment) return;
     const updated = [...selfGradingScore];
     updated[idx] = isCorrect;
 
-    // Calculate new score sum
     let score = 0;
-    activeExam.questions.forEach((q, qIdx) => {
+    activeAssessment.questions.forEach((q, qIdx) => {
       if (q.type === "objective") {
-        if (examSelections[qIdx] === q.answer) score += 1;
-      } else {
-        if (updated[qIdx]) score += 1;
+        if (examSelections[qIdx] === q.correct_option) score += 1;
+      } else if (updated[qIdx]) {
+        score += 1;
       }
     });
 
     setSelfGradingScore(updated);
     setExamScore(score);
 
-    const total = activeExam.questions.length;
+    const total = activeAssessment.questions.length;
     const percent = total > 0 ? Math.round((score / total) * 100) : 0;
-    const grade = percent >= 75 ? "A" : percent >= 60 ? "B" : percent >= 45 ? "C" : "F";
-
+    const grade = percent >= 70 ? "A" : percent >= 60 ? "B" : percent >= 50 ? "C" : "F";
     if (!lastAttemptId || !user) return;
 
     const updatedAttempts = user.quizAttempts.map((a) =>
       a.id === lastAttemptId ? { ...a, score, percentage: percent, grade } : a
     );
     setUser((prev) => (prev ? { ...prev, quizAttempts: updatedAttempts } : prev));
-
-    try {
-      if (user.isDemo) {
-        mergeDemoArraysStorage({ quizAttempts: updatedAttempts.slice(0, 50) });
-      } else {
-        const supabase = createClient();
-        const { data: { user: authUser } } = await supabase.auth.getUser();
-        if (authUser) {
-          await supabase
-            .from("quiz_attempts")
-            .update({ score, grade, percentage: percent })
-            .eq("id", lastAttemptId)
-            .eq("user_id", authUser.id);
-        }
+    if (user.isDemo) {
+      mergeDemoArraysStorage({ quizAttempts: updatedAttempts.slice(0, 50) });
+    } else {
+      const supabase = createClient();
+      const {
+        data: { user: authUser },
+      } = await supabase.auth.getUser();
+      if (authUser) {
+        await supabase
+          .from("quiz_attempts")
+          .update({ score, grade, percentage: percent })
+          .eq("id", lastAttemptId)
+          .eq("user_id", authUser.id);
       }
-    } catch (err) {
-      console.error("Failed to persist updated self-grade score:", err);
     }
   };
 
-  const handleOptionSelect = (qIdx: number, optIdx: number) => {
-    if (examSubmitted) return;
-    setExamSelections((prev) => {
-      const updated = [...prev];
-      updated[qIdx] = optIdx;
-      return updated;
-    });
-  };
-
-  const closeExam = () => {
-    setActiveExam(null);
-    timerStartedRef.current = false;
-  };
-
-  // Flashcards navigation triggers inside dedicated full-screen page
-  const prevCard = () => {
-    if (!activeFlashcardDeck) return;
-    setIsFlipped(false);
-    setTimeout(() => {
-      setActiveCardIndex((prev) => (prev - 1 + activeFlashcardDeck.cards.length) % activeFlashcardDeck.cards.length);
-    }, 150);
-  };
-
-  const nextCard = () => {
-    if (!activeFlashcardDeck) return;
-    setIsFlipped(false);
-    setTimeout(() => {
-      setActiveCardIndex((prev) => (prev + 1) % activeFlashcardDeck.cards.length);
-    }, 150);
-  };
-
-  const toggleMasterCard = (idx: number) => {
-    setMasteredCardsMap((prev) => ({
-      ...prev,
-      [idx]: !prev[idx]
-    }));
-  };
-
-  // Submit complete Flashcard deck review
-  const submitFlashcardsDeckReview = async () => {
-    if (!activeFlashcardDeck) return;
-    
-    const totalCount = activeFlashcardDeck.cards.length;
-    const masteredCount = Object.values(masteredCardsMap).filter(Boolean).length;
-    const percent = Math.round((masteredCount / totalCount) * 100);
-    const grade = percent >= 75 ? "A" : percent >= 50 ? "B" : "C";
-
-    const attempt = {
-      title: `Deck Review: ${activeFlashcardDeck.topic}`,
-      type: "Flashcards",
-      score: masteredCount,
-      total: totalCount,
-      percentage: percent,
-      grade,
-      date: new Date().toLocaleDateString("en-NG", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
-    };
-
-    await saveAssessmentMetrics(attempt, masteredCount);
-    setActiveFlashcardDeck(null);
-  };
-
-  // Timer format display helper
   const formatTimeRemaining = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
   };
 
+  const blueprints = getBlueprintsForCategory(user?.studentCategory ?? "university");
+  const missedCount =
+    activeAssessment && examSubmitted
+      ? activeAssessment.questions.filter((q, idx) =>
+          q.type === "objective"
+            ? examSelections[idx] !== q.correct_option
+            : !selfGradingScore[idx]
+        ).length
+      : 0;
+
   return (
     <div className="p-4 sm:p-6 md:p-8 space-y-6 md:space-y-8 animate-in fade-in duration-500 max-w-5xl mx-auto">
-      
-      {/* Global CSS style injects to support custom immersive 3D flipping transitions conflict-free */}
       <style jsx global>{`
-        .perspective-1000 {
-          perspective: 1000px;
-        }
-        .preserve-3d {
-          transform-style: preserve-3d;
-        }
-        .backface-hidden {
-          backface-visibility: hidden;
-          -webkit-backface-visibility: hidden;
-        }
-        .rotate-y-180 {
-          transform: rotateY(180deg);
-        }
         .scrollbar-hide::-webkit-scrollbar {
           display: none;
         }
@@ -644,184 +875,176 @@ export default function Assessments() {
         }
       `}</style>
 
-      {/* Dynamic Title Headers */}
-      {!activeExam && !activeFlashcardDeck && (
+      {!activeAssessment && !activeFlashcardDeck && (
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Assessments & Dynamic Testing</h1>
-            <p className="text-muted-foreground text-sm font-medium mt-1">Practice customized flashcards, time-based written tests, or mixed final exam formats.</p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              Assessments &amp; Exam Modes
+            </h1>
+            <p className="text-muted-foreground text-sm font-medium mt-1">
+              Diagnose your starting mastery, practice with instant hints, or run timed
+              blueprint-driven exam simulations.
+            </p>
           </div>
 
-          {/* Dynamic sub-tab switcher */}
           <div className="flex bg-foreground/5 p-1 rounded-xl border border-border/40">
-            <button 
+            <button
               onClick={() => setActiveSubTab("builder")}
               className={`px-4 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                activeSubTab === "builder" 
-                  ? "bg-primary text-primary-foreground shadow-sm shadow-primary/10" 
+                activeSubTab === "builder"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
               <Sparkles size={13} /> Assessment Builder
             </button>
-            <button 
+            <button
               onClick={() => setActiveSubTab("history")}
               className={`px-4 py-2 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                activeSubTab === "history" 
-                  ? "bg-primary text-primary-foreground shadow-sm shadow-primary/10" 
+                activeSubTab === "history"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <History size={13} /> Live History Log
+              <History size={13} /> History Log
             </button>
           </div>
         </div>
       )}
 
       {saveStatus && (
-        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold text-xs rounded-xl flex items-center gap-2 animate-in slide-in-from-top-2 duration-300 shadow-md shadow-emerald-500/5">
+        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold text-xs rounded-xl flex items-center gap-2">
           <CheckCircle2 size={16} />
           <span>{saveStatus}</span>
         </div>
       )}
 
-      {/* A. Live Immersive Dedicated Flashcard study Page Modal */}
+      {/* A. Flashcards Deck */}
       {activeFlashcardDeck && (
-        <div className="relative mx-auto max-w-3xl space-y-6 overflow-hidden rounded-[2rem] border border-orange-500/25 bg-gradient-to-br from-orange-500/[0.07] via-card to-primary/[0.04] p-4 shadow-xl shadow-orange-500/[0.06] animate-in slide-in-from-top-4 duration-300 sm:p-7">
-          <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-orange-500/[0.08] blur-3xl" />
-          
-          <div className="relative flex items-center justify-between gap-4 border-b border-border/50 pb-4">
+        <div className="relative mx-auto max-w-3xl space-y-6 rounded-3xl border border-orange-500/25 bg-card p-5 sm:p-7">
+          <div className="flex items-center justify-between gap-4 border-b border-border/50 pb-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-orange-500/20 bg-orange-500/10 text-orange-500">
-                <Flame className="fill-orange-400" size={21} />
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/10 text-orange-500">
+                <Flame size={20} />
               </div>
               <div>
-                <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-orange-500">Active recall</p>
-                <h2 className="mt-0.5 text-base font-black tracking-tight text-foreground md:text-lg">
-                  {activeFlashcardDeck.topic}
-                </h2>
-                <span className="mt-1 inline-block text-xs font-medium text-muted-foreground">
-                  Your flashcard study deck
-                </span>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-orange-500">
+                  Active Recall Deck
+                </p>
+                <h2 className="text-base font-extrabold">{activeFlashcardDeck.topic}</h2>
               </div>
             </div>
-
-            <button 
+            <button
               onClick={() => setActiveFlashcardDeck(null)}
               aria-label="Close flashcard deck"
-              className="shrink-0 rounded-xl p-2 text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              className="rounded-xl p-2 text-muted-foreground hover:bg-foreground/5 cursor-pointer"
             >
               <X size={20} />
             </button>
           </div>
 
-          <div className="relative space-y-2">
-            <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="font-bold text-foreground">Deck progress</span>
-              <span className="font-semibold tabular-nums text-muted-foreground">
-                Card {activeCardIndex + 1} of {activeFlashcardDeck.cards.length}
-              </span>
-            </div>
-            <div
-              role="progressbar"
-              aria-label="Flashcard deck progress"
-              aria-valuemin={1}
-              aria-valuemax={activeFlashcardDeck.cards.length}
-              aria-valuenow={activeCardIndex + 1}
-              aria-valuetext={`Card ${activeCardIndex + 1} of ${activeFlashcardDeck.cards.length}`}
-              className="h-2 w-full overflow-hidden rounded-full bg-foreground/10"
-            >
-              <div 
-                style={{ width: `${((activeCardIndex + 1) / activeFlashcardDeck.cards.length) * 100}%` }} 
-                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 shadow shadow-orange-500/20 transition-all duration-500"
-              />
-            </div>
+          <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+            <span>Deck progress</span>
+            <span>
+              Card {activeCardIndex + 1} of {activeFlashcardDeck.cards.length}
+            </span>
           </div>
 
-          <div className="flex flex-col items-center justify-center py-1">
-            <div
-              role="button"
-              tabIndex={0}
-              aria-pressed={isFlipped}
-              aria-label={isFlipped ? "Show flashcard question" : "Show flashcard answer"}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  setIsFlipped((flipped) => !flipped);
-                }
-              }}
-              onClick={() => setIsFlipped(!isFlipped)}
-              className="flashcard-scene group h-[21rem] w-full max-w-2xl cursor-pointer select-none rounded-3xl outline-none focus-visible:ring-4 focus-visible:ring-primary/30 sm:h-[24rem]"
-            >
-              <div className={`flashcard-inner ${isFlipped ? "is-flipped" : ""}`}>
-                
-                <div className="flashcard-face flashcard-face-question scrollbar-hide">
-                  <span className="absolute left-5 top-5 rounded-full border border-primary/20 bg-primary/[0.06] px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-primary">
-                    Question
-                  </span>
-                  <div className="my-auto max-w-xl py-9">
-                    <p className="text-lg font-bold leading-relaxed text-foreground sm:text-2xl">
-                      {activeFlashcardDeck.cards[activeCardIndex].front}
-                    </p>
-                  </div>
-                  <p className="absolute bottom-5 text-xs font-semibold text-muted-foreground">
-                    Select this card to reveal the answer
-                  </p>
-                </div>
-
-                <div className="flashcard-face flashcard-face-answer scrollbar-hide">
-                  <span className="absolute left-5 top-5 rounded-full border border-primary-foreground/25 bg-primary-foreground/10 px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-primary-foreground/90">
-                    Answer
-                  </span>
-                  <div className="my-auto max-w-xl py-9">
-                    <p className="whitespace-pre-wrap text-base font-medium leading-relaxed text-primary-foreground sm:text-lg">
-                      {activeFlashcardDeck.cards[activeCardIndex].back}
-                    </p>
-                  </div>
-                  <p className="absolute bottom-5 text-xs font-semibold text-primary-foreground/75">
-                    Select this card to return to the question
-                  </p>
-                </div>
-              </div>
-            </div>
+          <div
+            role="button"
+            tabIndex={0}
+            aria-pressed={isFlipped}
+            onClick={() => setIsFlipped((f) => !f)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setIsFlipped((f) => !f);
+              }
+            }}
+            className="min-h-[260px] rounded-2xl border border-border/60 bg-background/60 p-8 flex flex-col justify-center items-center text-center cursor-pointer"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-primary mb-3">
+              {isFlipped ? "Answer" : "Question"}
+            </span>
+            <p className="text-lg font-bold leading-relaxed max-w-xl whitespace-pre-wrap">
+              {isFlipped
+                ? activeFlashcardDeck.cards[activeCardIndex].back
+                : activeFlashcardDeck.cards[activeCardIndex].front}
+            </p>
+            <span className="text-xs text-muted-foreground mt-6">
+              Click card to flip
+            </span>
           </div>
 
-          <div className="relative flex flex-col items-center justify-between gap-4 border-t border-border/50 pt-5 sm:flex-row">
-            <div className="flex w-full gap-2.5 sm:w-auto">
-              <button 
-                onClick={prevCard}
-                aria-label="Previous flashcard"
-                className="flex flex-1 items-center justify-center rounded-2xl border border-border bg-card/70 p-3 transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex-none cursor-pointer"
-                title="Previous Card"
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/40">
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  setIsFlipped(false);
+                  setActiveCardIndex(
+                    (i) =>
+                      (i - 1 + activeFlashcardDeck.cards.length) %
+                      activeFlashcardDeck.cards.length
+                  );
+                }}
+                aria-label="Previous card"
+                className="rounded-xl border border-border px-3 py-2.5 cursor-pointer"
               >
                 <ChevronLeft size={18} />
               </button>
-              
               <button
-                onClick={() => toggleMasterCard(activeCardIndex)}
-                aria-pressed={Boolean(masteredCardsMap[activeCardIndex])}
-                className={`flex-1 sm:flex-none px-6 py-3 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                  masteredCardsMap[activeCardIndex] 
-                    ? "bg-green-500/15 text-green-600 border border-green-500/50 dark:text-green-400"
-                    : "border border-border bg-card/70 text-muted-foreground hover:text-foreground"
+                onClick={() =>
+                  setMasteredCardsMap((prev) => ({
+                    ...prev,
+                    [activeCardIndex]: !prev[activeCardIndex],
+                  }))
+                }
+                className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
+                  masteredCardsMap[activeCardIndex]
+                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/40"
+                    : "border-border text-muted-foreground"
                 }`}
               >
-                <Check size={14} /> {masteredCardsMap[activeCardIndex] ? "Mastered" : "Mark Mastered"}
+                <Check size={14} />{" "}
+                {masteredCardsMap[activeCardIndex] ? "Mastered" : "Mark Mastered"}
               </button>
-
-              <button 
-                onClick={nextCard}
-                aria-label="Next flashcard"
-                className="flex flex-1 items-center justify-center rounded-2xl border border-border bg-card/70 p-3 transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex-none cursor-pointer"
-                title="Next Card"
+              <button
+                onClick={() => {
+                  setIsFlipped(false);
+                  setActiveCardIndex(
+                    (i) => (i + 1) % activeFlashcardDeck.cards.length
+                  );
+                }}
+                aria-label="Next card"
+                className="rounded-xl border border-border px-3 py-2.5 cursor-pointer"
               >
                 <ChevronRight size={18} />
               </button>
             </div>
-
             <button
-              onClick={submitFlashcardsDeckReview}
-              className="w-full rounded-2xl bg-orange-500 px-7 py-3.5 text-xs font-extrabold uppercase tracking-[0.12em] text-white shadow-lg shadow-orange-500/20 transition-all hover:bg-orange-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 active:scale-[0.98] sm:w-auto cursor-pointer"
+              onClick={async () => {
+                const totalCount = activeFlashcardDeck.cards.length;
+                const masteredCount =
+                  Object.values(masteredCardsMap).filter(Boolean).length;
+                const percent = Math.round((masteredCount / totalCount) * 100);
+                await saveAssessmentMetrics(
+                  {
+                    title: `Deck Review: ${activeFlashcardDeck.topic}`,
+                    type: "Flashcards",
+                    score: masteredCount,
+                    total: totalCount,
+                    percentage: percent,
+                    grade: percent >= 75 ? "A" : percent >= 50 ? "B" : "C",
+                    date: new Date().toLocaleDateString("en-NG", {
+                      month: "short",
+                      day: "numeric",
+                    }),
+                  },
+                  masteredCount
+                );
+                setActiveFlashcardDeck(null);
+              }}
+              className="rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-bold text-white cursor-pointer"
             >
               Finish Deck Review
             </button>
@@ -829,148 +1052,299 @@ export default function Assessments() {
         </div>
       )}
 
-      {/* B. Live Interactive Exam / Written Test Panel */}
-      {activeExam && (
-        <div className="glass p-6 md:p-8 rounded-3xl border border-rose-500/30 bg-rose-500/5 space-y-6 relative overflow-hidden animate-in slide-in-from-top-4 duration-300">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-rose-500/5 rounded-full blur-3xl pointer-events-none"></div>
-          
-          <div className="flex justify-between items-center pb-4 border-b border-border/20">
-            <div className="flex items-center gap-3">
-              <Award className="text-rose-400 animate-pulse" size={24} />
-              <div>
-                <h2 className="text-base md:text-lg font-black tracking-tight text-foreground">{activeExam.title}</h2>
-                <span className="text-[9px] uppercase font-bold text-muted-foreground bg-foreground/5 px-2.5 py-0.5 rounded border border-border/40 mt-1 inline-block">
-                  {format} Form
+      {/* B. Interactive Assessment Runner (Diagnostic / Practice / Exam) */}
+      {activeAssessment && (
+        <div className="rounded-3xl border border-border/60 bg-card/85 p-5 sm:p-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border/40">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="font-bold uppercase text-primary">
+                  {activeAssessment.mode} Mode
                 </span>
+                <span>·</span>
+                <span>{activeAssessment.sourceLabel}</span>
               </div>
+              <h2 className="text-lg sm:text-xl font-extrabold mt-0.5">
+                {activeAssessment.title}
+              </h2>
             </div>
 
-            <div className="flex items-center gap-4">
-              {/* If Test (timebased) or countdown is active */}
-              {format === "Test" && !examSubmitted && (
-                <div className="flex items-center gap-2 text-xs font-black bg-rose-500/10 text-rose-400 border border-rose-500/20 px-3.5 py-2 rounded-xl animate-pulse">
+            <div className="flex items-center gap-3">
+              {activeAssessment.mode === "exam" && !examSubmitted && (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs font-bold text-rose-400 tabular-nums">
                   <Clock size={14} />
-                  <span>Time Left: {formatTimeRemaining(secondsRemaining)}</span>
+                  <span>{formatTimeRemaining(secondsRemaining)}</span>
                 </div>
               )}
-              
-              <button 
-                onClick={closeExam}
-                className="p-2 text-muted-foreground hover:text-foreground rounded-full hover:bg-foreground/5 transition-colors cursor-pointer"
+              <button
+                onClick={() => {
+                  setActiveAssessment(null);
+                  timerStartedRef.current = false;
+                }}
+                aria-label="Close assessment"
+                className="p-2 rounded-xl text-muted-foreground hover:bg-foreground/5 cursor-pointer"
               >
                 <X size={20} />
               </button>
             </div>
           </div>
 
-          {/* List of Dynamic questions */}
-          <div className="space-y-8">
-            {activeExam.questions.map((q, qIdx) => {
+          {/* Exam Question Navigator Strip */}
+          {activeAssessment.mode === "exam" && (
+            <div className="rounded-xl border border-border/40 bg-background/40 p-3 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-muted-foreground mr-1">
+                Navigator:
+              </span>
+              {activeAssessment.questions.map((q, idx) => {
+                const answered =
+                  q.type === "objective"
+                    ? examSelections[idx] >= 0
+                    : Boolean(theoryAnswers[idx]?.trim());
+                const flagged = Boolean(flaggedReview[idx]);
+                return (
+                  <a
+                    key={q.id}
+                    href={`#question-${idx}`}
+                    className={`h-7 w-8 rounded-lg text-xs font-bold flex items-center justify-center border tabular-nums ${
+                      flagged
+                        ? "border-amber-500 bg-amber-500/15 text-amber-300"
+                        : answered
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border/50 text-muted-foreground"
+                    }`}
+                  >
+                    {idx + 1}
+                  </a>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Questions List */}
+          <div className="space-y-6">
+            {activeAssessment.questions.map((q, qIdx) => {
+              const showFeedback =
+                examSubmitted ||
+                (activeAssessment.mode === "practice" && instantChecked[qIdx]);
               const isObjective = q.type === "objective";
-              
+
               return (
-                <div key={qIdx} className="space-y-3 p-5 bg-background/5 border border-border/40 rounded-2xl relative">
-                  <div className="flex justify-between items-start gap-4">
-                    <h4 className="font-extrabold text-sm flex gap-2">
-                      <span className="text-rose-400">Q{qIdx + 1}.</span> {q.q}
-                    </h4>
-                    <span className={`text-[8px] font-black uppercase px-2 py-0.5 rounded ${
-                      isObjective 
-                        ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20" 
-                        : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                    }`}>
-                      {isObjective ? "Objective" : "Written/Theory"}
-                    </span>
+                <div
+                  key={q.id}
+                  id={`question-${qIdx}`}
+                  className="rounded-2xl border border-border/50 bg-background/40 p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <p className="text-xs text-muted-foreground">
+                        Question {qIdx + 1} · {q.topic_title} · {q.difficulty} ·{" "}
+                        {isObjective ? "Objective" : "Written Theory"}
+                      </p>
+                      <h3 className="font-bold text-sm sm:text-base text-foreground leading-relaxed">
+                        {q.prompt}
+                      </h3>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {activeAssessment.mode === "practice" && q.hint && !showFeedback && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHintsShown((prev) => ({
+                              ...prev,
+                              [qIdx]: !prev[qIdx],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-border/60 px-2.5 py-1 text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          <HelpCircle size={13} /> Hint
+                        </button>
+                      )}
+                      {activeAssessment.mode === "exam" && !examSubmitted && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFlaggedReview((prev) => ({
+                              ...prev,
+                              [qIdx]: !prev[qIdx],
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                            flaggedReview[qIdx]
+                              ? "border-amber-500 bg-amber-500/15 text-amber-300"
+                              : "border-border/60 text-muted-foreground"
+                          }`}
+                        >
+                          <Flag size={12} />{" "}
+                          {flaggedReview[qIdx] ? "Flagged" : "Flag review"}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  
-                  {/* Option Choices rendering for Objective questions */}
-                  {isObjective && q.options && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+
+                  {hintsShown[qIdx] && q.hint && !showFeedback && (
+                    <div className="rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs text-foreground">
+                      <span className="font-bold text-primary">Hint: </span>
+                      {q.hint}
+                    </div>
+                  )}
+
+                  {isObjective && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {q.options.map((opt, optIdx) => {
                         const isSelected = examSelections[qIdx] === optIdx;
-                        let btnStyle = "glass border-border/50 text-muted-foreground hover:text-foreground hover:bg-foreground/5";
-                        
-                        if (examSubmitted) {
-                          if (optIdx === q.answer) {
-                            btnStyle = "bg-green-500/20 border-green-500 text-green-400 font-extrabold shadow-sm shadow-green-500/10";
+                        let style =
+                          "border-border/50 text-foreground/80 hover:bg-foreground/5";
+                        if (showFeedback) {
+                          if (optIdx === q.correct_option) {
+                            style =
+                              "bg-emerald-500/15 border-emerald-500 text-emerald-400 font-bold";
                           } else if (isSelected) {
-                            btnStyle = "bg-rose-500/20 border-rose-500 text-rose-400 font-extrabold shadow-sm shadow-rose-500/10";
+                            style =
+                              "bg-rose-500/15 border-rose-500 text-rose-400 font-bold";
                           }
                         } else if (isSelected) {
-                          btnStyle = "bg-rose-500/15 border-rose-500/60 text-rose-400 font-extrabold glow-accent";
+                          style =
+                            "bg-primary/15 border-primary text-primary font-bold";
                         }
 
                         return (
                           <button
                             key={optIdx}
-                            onClick={() => handleOptionSelect(qIdx, optIdx)}
-                            className={`w-full text-left p-4 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${btnStyle}`}
+                            type="button"
                             disabled={examSubmitted}
+                            onClick={() => {
+                              setExamSelections((prev) => {
+                                const next = [...prev];
+                                next[qIdx] = optIdx;
+                                return next;
+                              });
+                              if (activeAssessment.mode === "practice") {
+                                setInstantChecked((prev) => ({
+                                  ...prev,
+                                  [qIdx]: true,
+                                }));
+                              }
+                            }}
+                            className={`text-left rounded-xl border p-3.5 text-xs sm:text-sm transition-colors cursor-pointer ${style}`}
                           >
-                            <span className="font-bold mr-2 uppercase">{String.fromCharCode(97 + optIdx)}.</span> {opt}
+                            <span className="font-bold mr-2 uppercase">
+                              {String.fromCharCode(65 + optIdx)}.
+                            </span>
+                            {opt}
                           </button>
                         );
                       })}
                     </div>
                   )}
 
-                  {/* Input field rendering for Theory short-answers */}
                   {!isObjective && (
-                    <div className="space-y-3 pt-2">
+                    <div className="space-y-3">
                       <textarea
-                        value={theoryAnswers[qIdx]}
-                        onChange={(e) => {
-                          const updated = [...theoryAnswers];
-                          updated[qIdx] = e.target.value;
-                          setTheoryAnswers(updated);
-                        }}
+                        rows={4}
+                        value={theoryAnswers[qIdx] || ""}
                         disabled={examSubmitted}
-                        placeholder="Type your brief, written answer here..."
-                        className="w-full h-24 bg-foreground/5 border border-border/80 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-primary/50 text-foreground resize-none"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setTheoryAnswers((prev) => {
+                            const next = [...prev];
+                            next[qIdx] = val;
+                            return next;
+                          });
+                        }}
+                        placeholder="Write your concise structured answer..."
+                        className="w-full rounded-xl border border-border/60 bg-background/60 p-3 text-sm focus:border-primary focus:outline-none"
                       />
-
-                      {examSubmitted && (
-                        <div className="p-4 bg-foreground/5 rounded-xl border border-border/50 space-y-3 animate-in fade-in duration-300">
-                          <div>
-                            <span className="text-[9px] uppercase font-black text-rose-400">Model Sample Answer:</span>
-                            <p className="text-xs font-bold text-foreground mt-1">{q.sampleAnswer}</p>
-                          </div>
-                          
-                          {/* Self-grading button blocks */}
-                          <div className="flex items-center justify-between pt-3 border-t border-border/20">
-                            <span className="text-[10px] font-bold text-muted-foreground uppercase">Self-Grade this Theory Question:</span>
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() => toggleSelfGrade(qIdx, true)}
-                                className={`px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                                  selfGradingScore[qIdx] 
-                                    ? "bg-green-500/20 text-green-400 border border-green-500" 
-                                    : "bg-foreground/5 text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                I got it right
-                              </button>
-                              <button
-                                onClick={() => toggleSelfGrade(qIdx, false)}
-                                className={`px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                                  !selfGradingScore[qIdx] 
-                                    ? "bg-rose-500/20 text-rose-400 border border-rose-500" 
-                                    : "bg-foreground/5 text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                I missed it
-                              </button>
-                            </div>
-                          </div>
-                        </div>
+                      {activeAssessment.mode === "practice" && !showFeedback && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInstantChecked((prev) => ({ ...prev, [qIdx]: true }))
+                          }
+                          className="rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary cursor-pointer"
+                        >
+                          Check Model Answer
+                        </button>
                       )}
                     </div>
                   )}
 
-                  {examSubmitted && (
-                    <div className="p-4 bg-primary/5 rounded-xl border border-primary/20 text-xs leading-relaxed text-muted-foreground animate-in fade-in duration-300">
-                      <span className="text-[9px] uppercase font-black text-primary block mb-1">AI Explanation:</span>
-                      {q.explanation}
+                  {/* Practice Confidence Tracker */}
+                  {activeAssessment.mode === "practice" && !examSubmitted && (
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground pt-1">
+                      <span>Confidence:</span>
+                      {[1, 2, 3, 4, 5].map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() =>
+                            setConfidenceRatings((prev) => {
+                              const next = [...prev];
+                              next[qIdx] = lvl;
+                              return next;
+                            })
+                          }
+                          className={`h-6 w-6 rounded-md text-xs font-bold tabular-nums cursor-pointer ${
+                            confidenceRatings[qIdx] === lvl
+                              ? "bg-primary text-primary-foreground"
+                              : "border border-border/50 hover:bg-foreground/5"
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {showFeedback && (
+                    <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-xs space-y-2">
+                      {!isObjective && q.sample_answer && (
+                        <div>
+                          <span className="font-bold text-primary">Model Answer: </span>
+                          <span className="text-foreground">{q.sample_answer}</span>
+                        </div>
+                      )}
+                      {!isObjective && q.rubric_points && q.rubric_points.length > 0 && (
+                        <div>
+                          <span className="font-bold text-foreground">Marking Rubric:</span>
+                          <ul className="list-disc pl-5 mt-1 space-y-0.5 text-muted-foreground">
+                            {q.rubric_points.map((pt, i) => (
+                              <li key={i}>{pt}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <p className="text-muted-foreground leading-relaxed">
+                        <span className="font-bold text-foreground">Explanation: </span>
+                        {q.explanation}
+                      </p>
+                      {!isObjective && examSubmitted && (
+                        <div className="flex items-center gap-2 pt-2 border-t border-border/30">
+                          <span className="text-muted-foreground">Self-grade:</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleSelfGrade(qIdx, true)}
+                            className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
+                              selfGradingScore[qIdx]
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : "border border-border/50"
+                            }`}
+                          >
+                            Marked Correct
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleSelfGrade(qIdx, false)}
+                            className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
+                              !selfGradingScore[qIdx]
+                                ? "bg-rose-500/20 text-rose-400"
+                                : "border border-border/50"
+                            }`}
+                          >
+                            Needs Review
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -978,236 +1352,289 @@ export default function Assessments() {
             })}
           </div>
 
-          {/* Graded Review Card & Retry blocks */}
-          <div className="pt-6 border-t border-border/20 flex flex-col sm:flex-row justify-between items-center gap-4">
+          <div className="pt-4 border-t border-border/40 flex flex-col sm:flex-row items-center justify-between gap-4">
             {!examSubmitted ? (
-              <button 
+              <button
+                type="button"
+                disabled={submittingExam}
                 onClick={submitWrittenAssessment}
-                className="w-full sm:w-auto bg-rose-500 hover:bg-rose-600 text-white font-bold text-sm px-8 py-3.5 rounded-2xl shadow-lg shadow-rose-500/20 transition-all cursor-pointer active:scale-95 animate-pulse"
+                className="w-full sm:w-auto rounded-xl bg-primary px-7 py-3 text-sm font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60 cursor-pointer"
               >
-                Submit Written Assessment
+                {submittingExam ? "Grading..." : `Submit ${activeAssessment.mode}`}
               </button>
             ) : (
-              <div className="w-full flex flex-col sm:flex-row justify-between items-center gap-6 bg-foreground/5 p-6 rounded-3xl border border-border/50 animate-in slide-in-from-bottom-3 duration-300">
+              <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-4 rounded-2xl border border-border/50 bg-background/50 p-5">
                 <div className="flex items-center gap-4">
-                  <div className="p-4 bg-primary/10 text-primary rounded-2xl glow-primary">
-                    <Award size={36} className="animate-bounce" />
+                  <div className="p-3 rounded-xl bg-primary/10 text-primary">
+                    <Award size={28} />
                   </div>
                   <div>
-                    <h3 className="font-extrabold text-sm uppercase text-muted-foreground tracking-wider">Lesson Graded!</h3>
-                    <div className="flex items-baseline gap-2 mt-0.5">
-                      <span className="text-3xl font-black text-foreground">{examScore}</span>
-                      <span className="text-xs text-muted-foreground font-semibold">/ {activeExam.questions.length} points</span>
-                    </div>
+                    <p className="text-xs font-bold uppercase text-muted-foreground">
+                      Result Recorded · Mastery Updated
+                    </p>
+                    <p className="text-2xl font-extrabold tabular-nums">
+                      {examScore}/{activeAssessment.questions.length} (
+                      {Math.round(
+                        (examScore / activeAssessment.questions.length) * 100
+                      )}
+                      %)
+                    </p>
                   </div>
                 </div>
 
-                {/* Score Review Grade Board */}
-                <div className="flex items-center gap-6">
-                  <div className="text-center bg-background px-6 py-2.5 rounded-2xl border border-border/50">
-                    <span className="text-[9px] font-black uppercase text-muted-foreground tracking-widest block">Percentage</span>
-                    <span className="text-lg font-black text-primary">{Math.round((examScore / activeExam.questions.length) * 100)}%</span>
-                  </div>
-
-                  <div className="text-center bg-background px-6 py-2.5 rounded-2xl border border-border/50">
-                    <span className="text-[9px] font-black uppercase text-muted-foreground tracking-widest block">Lesson Grade</span>
-                    <span className={`text-lg font-black ${
-                      (examScore / activeExam.questions.length) >= 0.75 
-                        ? "text-emerald-400" 
-                        : (examScore / activeExam.questions.length) >= 0.5 
-                          ? "text-amber-400" 
-                          : "text-rose-500"
-                    }`}>
-                      {(examScore / activeExam.questions.length) >= 0.75 ? "A (Excellent)" : (examScore / activeExam.questions.length) >= 0.5 ? "B (Pass)" : "F (Review needed)"}
-                    </span>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {missedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRetryWrongAnswers}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 px-4 py-2.5 text-xs font-bold text-amber-300 cursor-pointer"
+                    >
+                      <RotateCcw size={14} /> Retry {missedCount} Missed
+                    </button>
+                  )}
+                  <Link
+                    href="/revision"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border/60 px-4 py-2.5 text-xs font-bold hover:bg-foreground/5"
+                  >
+                    <RefreshCw size={14} /> Open Revision Queue
+                  </Link>
                 </div>
-
-                <button 
-                  onClick={() => {
-                    setExamSelections(new Array(activeExam.questions.length).fill(-1));
-                    setTheoryAnswers(new Array(activeExam.questions.length).fill(""));
-                    setSelfGradingScore(new Array(activeExam.questions.length).fill(false));
-                    setExamSubmitted(false);
-                    setExamScore(0);
-                    setLastAttemptId(null);
-                    if (format === "Test") {
-                      startTimer(itemCount * 120);
-                    }
-                  }}
-                  className="w-full sm:w-auto bg-foreground text-background hover:opacity-90 font-bold text-xs px-6 py-3 rounded-2xl transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-md active:scale-95"
-                >
-                  <RotateCcw size={14} /> Practice Lesson Again
-                </button>
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* C. Dynamic Assessment Builder Tab */}
-      {!activeExam && !activeFlashcardDeck && activeSubTab === "builder" && (
-        <div className="glass p-4 sm:p-6 md:p-8 rounded-3xl border border-primary/20 bg-primary/5 space-y-5 md:space-y-6 relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-48 h-48 bg-primary/5 rounded-bl-[100px] pointer-events-none"></div>
-          
-          <div className="flex items-center gap-3">
-            <div className="p-3 bg-primary/10 text-primary rounded-2xl glow-primary">
-              <BrainCircuit className="animate-pulse" size={24} />
-            </div>
-            <div>
-              <h2 className="text-lg font-black tracking-tight text-primary">AI Active Recall & Grade Assistant</h2>
-              <p className="text-xs text-muted-foreground mt-0.5 leading-normal">Select an academic subject, customize format scopes, and build structured grading sheets instantly.</p>
-            </div>
-          </div>
-          
-          <form onSubmit={handleGenerate} className="space-y-6 pt-4 border-t border-border/20">
-            
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Syllabus Course / Topic</label>
-              <input 
-                type="text" 
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                placeholder="E.g. CPU Scheduling in CSC 301, Vectors in MTH 201..." 
-                className="w-full bg-background border border-border rounded-xl px-4 py-3 font-bold focus:outline-none focus:border-primary/50 transition-colors text-foreground text-base md:text-xs"
-                disabled={isGenerating}
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Format Scope</label>
-                <select 
-                  value={format}
-                  onChange={(e) => {
-                    const selectedFormat = e.target.value;
-                    if (
-                      selectedFormat === "Flashcards" ||
-                      selectedFormat === "Quiz" ||
-                      selectedFormat === "Test" ||
-                      selectedFormat === "Exam"
-                    ) {
-                      setFormat(selectedFormat);
-                      setItemCount(selectedFormat === "Test" ? 5 : selectedFormat === "Exam" ? 20 : 10);
-                    }
+      {/* C. Assessment Builder */}
+      {!activeAssessment && !activeFlashcardDeck && activeSubTab === "builder" && (
+        <div className="rounded-3xl border border-border/60 bg-card/85 p-5 sm:p-8 space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {(
+              [
+                {
+                  id: "Diagnostic",
+                  label: "Diagnostic",
+                  desc: "Baseline syllabus check",
+                  icon: Target,
+                },
+                {
+                  id: "Practice",
+                  label: "Practice",
+                  desc: "Hints & instant feedback",
+                  icon: GraduationCap,
+                },
+                {
+                  id: "Exam",
+                  label: "Exam Sim",
+                  desc: "Timed blueprint & no hints",
+                  icon: Clock,
+                },
+                {
+                  id: "Flashcards",
+                  label: "Flashcards",
+                  desc: "3D active recall deck",
+                  icon: Flame,
+                },
+              ] as const
+            ).map((m) => {
+              const Icon = m.icon;
+              const active = format === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setFormat(m.id);
+                    setItemCount(
+                      m.id === "Exam" ? 20 : m.id === "Diagnostic" ? 10 : 8
+                    );
                   }}
-                  className="w-full bg-background border border-border rounded-xl px-4 py-3 text-xs font-bold focus:outline-none focus:border-primary/50 transition-colors text-foreground dark:bg-zinc-900"
-                  disabled={isGenerating}
+                  className={`rounded-2xl border p-4 text-left transition-colors cursor-pointer ${
+                    active
+                      ? "border-primary bg-primary/10"
+                      : "border-border/50 bg-background/40 hover:border-border"
+                  }`}
                 >
-                  <option value="Flashcards">Active Recall Flashcards</option>
-                  <option value="Quiz">Objective Quiz (Multiple Choice)</option>
-                  <option value="Test">Written Test (Short Answer - Timebased!)</option>
-                  <option value="Exam">Syllabus Exam (Objective + Theory Split)</option>
+                  <Icon
+                    size={18}
+                    className={active ? "text-primary mb-2" : "text-muted-foreground mb-2"}
+                  />
+                  <p className="text-sm font-bold">{m.label}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{m.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <form onSubmit={handleGenerate} className="space-y-5 pt-3 border-t border-border/40">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Source Syllabus
+                </label>
+                <select
+                  value={selectedSyllabusId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedSyllabusId(id);
+                    setSelectedTopicFilter("all");
+                    const found = syllabi.find((s) => s.id === id);
+                    if (found) setTopic(found.course_title);
+                  }}
+                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm font-semibold focus:border-primary focus:outline-none"
+                >
+                  <option value="custom">Custom Topic / Manual Input</option>
+                  {syllabi.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.course_code ? `${s.course_code} · ` : ""}
+                      {s.course_title} ({s.topics?.length ?? 0} topics)
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex justify-between">
-                  <span>Questions Count</span>
-                  <span className="text-primary font-black">
-                    {format === "Flashcards" && `${itemCount} Cards (5-20)`}
-                    {format === "Quiz" && `${itemCount} Objectives (5-20)`}
-                    {format === "Test" && `${itemCount} written questions (5-10)`}
-                    {format === "Exam" && `${itemCount} mixed items (20-60)`}
-                  </span>
-                </label>
-
-                {/* Range selectors custom bound based on formats */}
-                {format === "Flashcards" && (
-                  <input 
-                    type="range" min={5} max={20} value={itemCount}
-                    onChange={(e) => setItemCount(Number(e.target.value))}
-                    className="w-full h-2 bg-foreground/10 accent-orange-500 rounded-lg cursor-pointer"
+              {selectedSyllabus && (selectedSyllabus.topics?.length ?? 0) > 0 ? (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                    Syllabus Topic Scope
+                  </label>
+                  <select
+                    value={selectedTopicFilter}
+                    onChange={(e) => setSelectedTopicFilter(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm font-semibold focus:border-primary focus:outline-none"
+                  >
+                    <option value="all">
+                      All {selectedSyllabus.topics?.length} syllabus topics
+                    </option>
+                    {selectedSyllabus.topics?.map((t) => (
+                      <option key={t.id} value={t.title}>
+                        {t.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                    Course or Topic
+                  </label>
+                  <input
+                    type="text"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                    placeholder="e.g. Thermodynamics, Electrolysis, CSC 201 Trees..."
+                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm font-semibold focus:border-primary focus:outline-none"
+                    required
                   />
-                )}
-                {format === "Quiz" && (
-                  <input 
-                    type="range" min={5} max={20} value={itemCount}
-                    onChange={(e) => setItemCount(Number(e.target.value))}
-                    className="w-full h-2 bg-foreground/10 accent-primary rounded-lg cursor-pointer"
-                  />
-                )}
-                {format === "Test" && (
-                  <input 
-                    type="range" min={5} max={10} value={itemCount}
-                    onChange={(e) => setItemCount(Number(e.target.value))}
-                    className="w-full h-2 bg-foreground/10 accent-primary rounded-lg cursor-pointer"
-                  />
-                )}
-                {format === "Exam" && (
-                  <input 
-                    type="range" min={20} max={60} step={5} value={itemCount}
-                    onChange={(e) => setItemCount(Number(e.target.value))}
-                    className="w-full h-2 bg-foreground/10 accent-primary rounded-lg cursor-pointer"
-                  />
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
-            {/* Timetable/Format details card */}
-            <div className="p-4 bg-primary/5 border border-primary/20 rounded-2xl text-[11px] leading-relaxed text-muted-foreground flex gap-2">
-              <AlertTriangle size={15} className="text-primary mt-0.5 shrink-0 animate-pulse" />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                {format === "Flashcards" && "Flashcard decks are designed for immediate active recall. Our AI compiler generates highly thorough concepts on the front, and deep detailed equations/definitions on the back."}
-                {format === "Quiz" && "Quizzes consist entirely of objective multiple-choice questions. Score calculations and dynamic grading sheets open instantly upon submission."}
-                {format === "Test" && `Tests consist strictly of written, short-answer theory questions. This test format is time-based: you have exactly ${formatTimeRemaining(itemCount * 120)} (${itemCount * 2} minutes total) to submit. Grading sheets feature self-grading checks and explanation keys.`}
-                {format === "Exam" && `Exams represent a full length syllabus review containing exactly ${itemCount} questions. Formats are divided strictly into a 40% written theory and 60% objective choice split, providing the ultimate standard curriculum simulation.`}
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Questions ({itemCount})
+                </label>
+                <input
+                  type="range"
+                  min={format === "Exam" ? 10 : 5}
+                  max={format === "Exam" ? 50 : 20}
+                  step={format === "Exam" ? 5 : 1}
+                  value={itemCount}
+                  onChange={(e) => setItemCount(Number(e.target.value))}
+                  className="w-full accent-primary cursor-pointer"
+                />
               </div>
+
+              {format === "Practice" && (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                    Difficulty
+                  </label>
+                  <select
+                    value={difficulty}
+                    onChange={(e) =>
+                      setDifficulty(
+                        e.target.value as "adaptive" | QuestionDifficulty
+                      )
+                    }
+                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm font-semibold"
+                  >
+                    <option value="adaptive">Adaptive (Matches mastery)</option>
+                    <option value="easy">Easy (Foundation)</option>
+                    <option value="medium">Medium (Standard)</option>
+                    <option value="hard">Hard (Challenge)</option>
+                  </select>
+                </div>
+              )}
+
+              {format === "Exam" && (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                      Blueprint Preset
+                    </label>
+                    <select
+                      onChange={(e) => {
+                        const bp = blueprints.find((b) => b.id === e.target.value);
+                        if (bp) {
+                          setObjectivePct(bp.objective_pct);
+                          setDurationMinutes(bp.duration_minutes);
+                          setItemCount(bp.question_count);
+                        }
+                      }}
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm font-semibold"
+                    >
+                      {blueprints.map((bp) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1.5 tabular-nums">
+                      Objective / Theory ({objectivePct}% / {100 - objectivePct}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={10}
+                      value={objectivePct}
+                      onChange={(e) => setObjectivePct(Number(e.target.value))}
+                      className="w-full accent-primary cursor-pointer"
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             {generationError && (
-              <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 font-semibold text-xs rounded-2xl flex items-center gap-2">
-                <AlertTriangle size={15} className="shrink-0" />
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-400 flex items-center gap-2">
+                <AlertTriangle size={15} />
                 <span>{generationError}</span>
               </div>
             )}
 
-            {isGenerating && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="ai-generation-status relative overflow-hidden rounded-2xl border border-primary/20 bg-background/70 p-4 shadow-sm"
-              >
-                <div className="absolute inset-x-0 top-0 h-1 overflow-hidden bg-primary/10">
-                  <div className="h-full w-1/3 animate-[shimmer_1.8s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-primary to-transparent" />
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <Loader2 size={19} className="animate-spin" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-foreground">
-                      Preparing your {format === "Flashcards" ? "flashcard deck" : `${format.toLowerCase()} questions`}
-                    </p>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                      Tailoring the material to <span className="font-semibold text-foreground">{topic.trim()}</span>. This may take a moment.
-                    </p>
-                  </div>
-                </div>
-                <div aria-hidden="true" className="mt-4 grid grid-cols-3 gap-2">
-                  {[0, 1, 2].map((item) => (
-                    <div key={item} className="rounded-xl border border-border/60 bg-card/70 p-2.5">
-                      <div className="shimmer h-2 w-1/2 rounded-full opacity-60" />
-                      <div className="shimmer mt-2 h-2 w-full rounded-full opacity-40" />
-                      <div className="shimmer mt-1.5 h-2 w-3/4 rounded-full opacity-30" />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end pt-2">
-              <button 
-                type="submit" 
-                disabled={isGenerating || !topic.trim()}
-                className="w-full md:w-auto bg-primary text-primary-foreground px-8 py-3.5 rounded-2xl font-bold text-xs uppercase tracking-wider hover:bg-primary/95 transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer shadow-lg shadow-primary/10"
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <p className="text-xs text-muted-foreground">
+                Labeled clearly as <strong className="text-foreground">AI-Generated Practice</strong>{" "}
+                scoped to your selected syllabus topics.
+              </p>
+              <button
+                type="submit"
+                disabled={isGenerating || (!selectedSyllabus && !topic.trim())}
+                className="inline-flex items-center gap-2 rounded-xl bg-primary px-6 py-3 text-sm font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
               >
                 {isGenerating ? (
-                  <><Loader2 size={14} className="animate-spin" /> Generating personalized active recall guides...</>
+                  <>
+                    <Loader2 size={16} className="animate-spin" /> Preparing {format}...
+                  </>
                 ) : (
-                  <><BrainCircuit size={14} /> Launch Assessment</>
+                  <>
+                    <BrainCircuit size={16} /> Start {format}
+                  </>
                 )}
               </button>
             </div>
@@ -1215,78 +1642,65 @@ export default function Assessments() {
         </div>
       )}
 
-      {/* D. Live Recently Done History Log Tab */}
-      {!activeExam && !activeFlashcardDeck && activeSubTab === "history" && (
-        <div className="space-y-6">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-green-500/10 text-green-400 rounded-xl">
-              <History size={20} />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold tracking-tight text-foreground">Recently Done History Log</h2>
-              <p className="text-xs text-muted-foreground mt-0.5 leading-normal">Track your dynamic live results, lesson grades, and active recall study sessions synced from Supabase.</p>
-            </div>
-          </div>
-
+      {/* D. History Tab */}
+      {!activeAssessment && !activeFlashcardDeck && activeSubTab === "history" && (
+        <div className="space-y-4">
           {loadingUser ? (
-            <div className="text-center py-12 text-sm text-muted-foreground font-semibold">
-              <Loader2 className="animate-spin inline-block mr-2" size={16} /> Loading study history log...
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              <Loader2 className="animate-spin inline-block mr-2" size={16} /> Loading
+              history...
             </div>
-          ) : user && user.quizAttempts && user.quizAttempts.length > 0 ? (
+          ) : user && user.quizAttempts.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {user.quizAttempts.map((attempt, idx) => (
-                <div key={idx} className="glass p-5 rounded-3xl border border-border/80 flex items-center justify-between hover:border-primary/20 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 right-0 w-16 h-16 bg-primary/5 rounded-bl-[50px] -z-10" />
-                  
-                  <div className="flex items-center gap-4">
-                    <div className="p-3 bg-primary/10 text-primary rounded-2xl">
-                      {attempt.type === "Quiz" && <BookOpenCheck size={20} />}
-                      {attempt.type === "Test" && <Clock size={20} />}
-                      {attempt.type === "Exam" && <Award size={20} />}
-                      {attempt.type === "Flashcards" && <Flame size={20} />}
-                      {!attempt.type && <BookCopy size={20} />}
+                <div
+                  key={attempt.id || idx}
+                  className="rounded-2xl border border-border/60 bg-card/80 p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
+                      {attempt.type === "Exam" ? (
+                        <Award size={18} />
+                      ) : attempt.type === "Diagnostic" ? (
+                        <Target size={18} />
+                      ) : attempt.type === "Flashcards" ? (
+                        <Flame size={18} />
+                      ) : (
+                        <BookOpenCheck size={18} />
+                      )}
                     </div>
-                    <div>
-                      <h4 className="font-extrabold text-sm text-foreground">{attempt.title}</h4>
-                      <div className="flex items-center gap-2 mt-1.5 text-[10px] text-muted-foreground font-semibold">
-                        <span className="bg-foreground/5 px-2 py-0.5 rounded border border-border/40 uppercase">{attempt.type || "Lesson"}</span>
-                        <span>•</span>
-                        <span>{attempt.date || "Just now"}</span>
-                      </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold truncate">{attempt.title}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {attempt.type || "Practice"} · {attempt.date || "Just now"}
+                      </p>
                     </div>
                   </div>
-
-                  <div className="text-right">
-                    <div className="font-black text-primary text-base">{attempt.score}/{attempt.total}</div>
-                    <span className={`text-[10px] font-black uppercase tracking-wider ${
-                      attempt.grade === "A" 
-                        ? "text-emerald-400" 
-                        : attempt.grade === "B" 
-                          ? "text-amber-400" 
-                          : "text-rose-400"
-                    }`}>
-                      {attempt.grade} Grade ({attempt.percentage}%)
-                    </span>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <p className="text-sm font-extrabold text-primary">
+                      {attempt.score}/{attempt.total}
+                    </p>
+                    <p className="text-xs font-semibold text-muted-foreground">
+                      {attempt.grade} ({attempt.percentage}%)
+                    </p>
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="glass p-8 rounded-3xl border border-border text-center space-y-3">
-              <Calendar className="mx-auto text-muted-foreground/40" size={32} />
-              <h3 className="font-bold text-sm text-foreground">No recent attempts logged yet</h3>
-              <p className="text-xs text-muted-foreground leading-normal max-w-sm mx-auto">Launch an assessment from the builder to generate custom exams, tests, or flashcard decks and begin synchronizing your academic milestones.</p>
-              <button 
+            <div className="rounded-2xl border border-border/50 bg-card/80 p-8 text-center space-y-2">
+              <Calendar className="mx-auto text-muted-foreground/50" size={28} />
+              <p className="text-sm font-bold">No assessments completed yet</p>
+              <button
                 onClick={() => setActiveSubTab("builder")}
-                className="mt-2 bg-primary text-primary-foreground font-bold text-xs px-4 py-2 rounded-xl hover:opacity-95 transition-all cursor-pointer"
+                className="rounded-xl bg-primary px-4 py-2 text-xs font-bold text-primary-foreground cursor-pointer"
               >
-                Go to Builder
+                Open Builder
               </button>
             </div>
           )}
         </div>
       )}
-
     </div>
   );
 }

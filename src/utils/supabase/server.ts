@@ -46,10 +46,52 @@ export async function getAuthenticatedUser() {
           : "Africa/Lagos";
       let lowDataMode = Boolean(user.user_metadata?.low_data_mode);
 
+      let studentCategory:
+        | "university"
+        | "secondary"
+        | "external_exam"
+        | "polytechnic"
+        | "college_of_education" =
+        user.user_metadata?.student_category === "secondary" ||
+        user.user_metadata?.student_category === "external_exam" ||
+        user.user_metadata?.student_category === "polytechnic" ||
+        user.user_metadata?.student_category === "college_of_education"
+          ? user.user_metadata.student_category
+          : track === "exam_prep"
+            ? "secondary"
+            : "university";
+      let institutionId: string | null =
+        typeof user.user_metadata?.institution_id === "string"
+          ? user.user_metadata.institution_id
+          : null;
+      let programmeId: string | null =
+        typeof user.user_metadata?.programme_id === "string"
+          ? user.user_metadata.programme_id
+          : null;
+      let academicLevel =
+        typeof user.user_metadata?.academic_level === "string"
+          ? user.user_metadata.academic_level
+          : "";
+      let semester =
+        typeof user.user_metadata?.semester === "string" ? user.user_metadata.semester : "";
+      let completedCredits = Number(user.user_metadata?.completed_credits ?? 0);
+      let remainingCredits = Number(user.user_metadata?.remaining_credits ?? 30);
+      let targetStanding =
+        typeof user.user_metadata?.target_standing === "string"
+          ? user.user_metadata.target_standing
+          : "";
+      let examDate =
+        typeof user.user_metadata?.exam_date === "string" ? user.user_metadata.exam_date : "";
+      let examSubjects: string[] = Array.isArray(user.user_metadata?.exam_subjects)
+        ? user.user_metadata.exam_subjects.filter((s): s is string => typeof s === "string")
+        : [];
+
       try {
         const { data: profileRow } = await supabase
           .from("profiles")
-          .select("timezone, low_data_mode")
+          .select(
+            "timezone, low_data_mode, student_category, institution_id, programme_id, academic_level, semester, completed_credits, remaining_credits, target_standing, exam_date, exam_subjects"
+          )
           .eq("id", user.id)
           .maybeSingle();
         if (profileRow) {
@@ -58,6 +100,38 @@ export async function getAuthenticatedUser() {
           }
           if (typeof profileRow.low_data_mode === "boolean") {
             lowDataMode = profileRow.low_data_mode;
+          }
+          if (typeof profileRow.student_category === "string") {
+            studentCategory = profileRow.student_category as typeof studentCategory;
+          }
+          if (typeof profileRow.institution_id === "string") {
+            institutionId = profileRow.institution_id;
+          }
+          if (typeof profileRow.programme_id === "string") {
+            programmeId = profileRow.programme_id;
+          }
+          if (typeof profileRow.academic_level === "string") {
+            academicLevel = profileRow.academic_level;
+          }
+          if (typeof profileRow.semester === "string") {
+            semester = profileRow.semester;
+          }
+          if (typeof profileRow.completed_credits === "number") {
+            completedCredits = profileRow.completed_credits;
+          }
+          if (typeof profileRow.remaining_credits === "number") {
+            remainingCredits = profileRow.remaining_credits;
+          }
+          if (typeof profileRow.target_standing === "string") {
+            targetStanding = profileRow.target_standing;
+          }
+          if (typeof profileRow.exam_date === "string") {
+            examDate = profileRow.exam_date;
+          }
+          if (Array.isArray(profileRow.exam_subjects)) {
+            examSubjects = profileRow.exam_subjects.filter(
+              (s): s is string => typeof s === "string"
+            );
           }
         }
       } catch {
@@ -68,12 +142,22 @@ export async function getAuthenticatedUser() {
         email: user.email || "",
         name: user.user_metadata?.name || user.email?.split("@")[0] || "Student",
         track,
+        studentCategory,
+        institutionId,
+        programmeId,
         university: user.user_metadata?.university || "",
         classLevel: typeof user.user_metadata?.class_level === "string" ? user.user_metadata.class_level : "",
         targetExam: typeof user.user_metadata?.target_exam === "string" ? user.user_metadata.target_exam : "",
+        academicLevel,
+        semester,
         targetGpa: user.user_metadata?.target_gpa || "0.00",
         currentGpa: user.user_metadata?.current_gpa || "0.00",
         gpaScale: user.user_metadata?.gpa_scale || "5.0",
+        completedCredits,
+        remainingCredits,
+        targetStanding,
+        examDate,
+        examSubjects,
         timezone,
         lowDataMode,
         hasTakenSurvey: user.user_metadata?.has_taken_survey || false,
@@ -140,12 +224,27 @@ export async function getAuthenticatedUser() {
       email:          "student@passam.app",
       name:           customName,
       track:          customTrack,
+      studentCategory: (customTrack === "exam_prep" ? "secondary" : "university") as
+        | "university"
+        | "secondary"
+        | "external_exam"
+        | "polytechnic"
+        | "college_of_education",
+      institutionId:  null as string | null,
+      programmeId:    null as string | null,
       university:     customUni,
       classLevel:     customClassLevel,
       targetExam:     customTargetExam,
+      academicLevel:  customClassLevel || "200L",
+      semester:       "First Semester",
       targetGpa,
       currentGpa:     customGpa,
       gpaScale,
+      completedCredits: 30,
+      remainingCredits: 30,
+      targetStanding: "",
+      examDate:       "",
+      examSubjects:   [] as string[],
       timezone:       "Africa/Lagos",
       lowDataMode:    false,
       hasTakenSurvey,

@@ -16,7 +16,7 @@ import {
 } from "@/utils/demo-storage";
 import { getOfflineDb, getOfflineStorageSummary } from "@/lib/offline/db";
 import { syncNow } from "@/lib/offline/sync-engine";
-import type { UserTrack } from "@/types/database";
+import type { StudentCategory, UserTrack } from "@/types/database";
 
 const SECONDARY_FOCUS_OPTIONS = [
   { value: "Mathematics", label: "Mathematics" },
@@ -31,12 +31,21 @@ interface ProfileViewProps {
     name: string;
     email: string;
     track: UserTrack;
+    studentCategory?: StudentCategory;
+    institutionId?: string | null;
+    programmeId?: string | null;
     university: string;
     classLevel: string;
+    academicLevel?: string;
+    semester?: string;
     targetExam: string;
+    examDate?: string;
+    examSubjects?: string[];
     targetGpa: string;
     currentGpa: string;
     gpaScale: string;
+    completedCredits?: number;
+    remainingCredits?: number;
     timezone?: string;
     lowDataMode?: boolean;
     academicGoals?: {
@@ -304,12 +313,21 @@ export function ProfileView({ user, signOutAction }: ProfileViewProps) {
               initialName={user.name}
               initialEmail={user.email}
               initialTrack={user.track}
+              initialStudentCategory={user.studentCategory}
+              initialInstitutionId={user.institutionId}
+              initialProgrammeId={user.programmeId}
               initialUniversity={user.university}
               initialClassLevel={user.classLevel}
+              initialAcademicLevel={user.academicLevel}
+              initialSemester={user.semester}
               initialTargetExam={user.targetExam}
+              initialExamDate={user.examDate}
+              initialExamSubjects={user.examSubjects}
               initialTargetGpa={user.targetGpa}
               initialCurrentGpa={user.currentGpa}
               initialGpaScale={user.gpaScale}
+              initialCompletedCredits={user.completedCredits}
+              initialRemainingCredits={user.remainingCredits}
               initialTimezone={user.timezone || "Africa/Lagos"}
               initialLowDataMode={Boolean(user.lowDataMode)}
               isDemo={user.isDemo}
