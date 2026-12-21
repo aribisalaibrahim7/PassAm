@@ -60,9 +60,10 @@ export async function POST(req: Request) {
   if (!parsed.success) return handleZodError(parsed.error);
 
   const { supabase, user } = auth.session;
-  const { title, track, exam_date, weekly_hours, subject_ids, free_slots } = parsed.data;
+  const { title, track, exam_date, weekly_hours, subject_ids, syllabus_ids, free_slots } =
+    parsed.data;
 
-  const topics = await loadUserTopicSignals(supabase, user.id, track, subject_ids);
+  const topics = await loadUserTopicSignals(supabase, user.id, track, subject_ids, syllabus_ids);
   const { sessions: draftSessions, rationale } = generateDeterministicSchedule({
     examDate: exam_date,
     weeklyHours: weekly_hours,

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield, MoreHorizontal, BookMarked, RefreshCw } from "lucide-react";
+import { Home, MessageSquare, Library, User, BrainCircuit, Sparkles, Menu, X, HardDrive, BookOpen, Calendar, BarChart3, Shield, BookMarked, RefreshCw, Bell } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { readCookieProfile } from "@/utils/cookies";
 import {
@@ -16,9 +16,11 @@ import {
   subscribeToSidebarState,
 } from "@/utils/browser-state";
 import { PWAInstallButton } from "@/components/pwa-install-button";
+import { useNotifications } from "@/components/notification-provider";
 
 export function Navigation() {
   const pathname = usePathname();
+  const { unreadCount, openPanel } = useNotifications();
   const [userState, setUserState] = useState<{ name: string; email: string; isDemo: boolean; isAdmin?: boolean } | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -158,12 +160,12 @@ export function Navigation() {
       ? [{ name: "Admin Studio", href: "/admin", icon: Shield, mobile: false }]
       : []),
   ];
-  const mobilePrimaryItems = navItems.filter((item) =>
-    ["Dashboard", "Study Hub", "Assessments"].includes(item.name)
-  );
-
-  // Don't show full navigation sidebar/bottom nav on root/landing page, login, or offline fallback
-  const isAuthPage = pathname === "/" || pathname === "/login" || pathname === "/offline";
+  // Don't show full navigation sidebar/mobile header on root/landing, login, offline, or locked survey screen
+  const isAuthPage =
+    pathname === "/" ||
+    pathname === "/login" ||
+    pathname === "/offline" ||
+    pathname === "/survey";
   if (isAuthPage) return null;
 
   const initials = userState
@@ -185,16 +187,31 @@ export function Navigation() {
           )}
         </div>
         
-        <button 
-          ref={drawerTriggerRef}
-          onClick={() => setMobileDrawerOpen(true)}
-          aria-label="Open navigation menu"
-          aria-expanded={mobileDrawerOpen}
-          aria-controls="mobile-navigation-drawer"
-          className="flex h-11 w-11 items-center justify-center rounded-xl text-foreground/80 transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-        >
-          <Menu size={22} />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openPanel("alerts")}
+            aria-label="Open alerts and study alarms"
+            className="relative flex h-11 w-11 items-center justify-center rounded-xl text-foreground/80 transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+          >
+            <Bell size={20} />
+            {unreadCount > 0 && (
+              <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {unreadCount > 9 ? "9+" : unreadCount}
+              </span>
+            )}
+          </button>
+          <button 
+            ref={drawerTriggerRef}
+            onClick={() => setMobileDrawerOpen(true)}
+            aria-label="Open navigation menu"
+            aria-expanded={mobileDrawerOpen}
+            aria-controls="mobile-navigation-drawer"
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-foreground/80 transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+          >
+            <Menu size={22} />
+          </button>
+        </div>
       </header>
 
       {/* Mobile Drawer (Slide-out Overlay Drawer) */}
@@ -376,9 +393,30 @@ export function Navigation() {
 
         {/* System Health Offline status */}
         <div className={`border-t border-border/30 transition-all duration-300 ${isCollapsed ? "p-4 flex justify-center" : "p-6"}`}>
+          <div className="mb-3">
+            <button
+              type="button"
+              onClick={() => openPanel("alerts")}
+              aria-label="Open alerts and study alarms"
+              className={`w-full flex items-center rounded-xl border border-border/50 bg-card/50 hover:bg-foreground/5 transition-colors cursor-pointer ${
+                isCollapsed ? "justify-center p-2.5" : "justify-between px-3 py-2.5"
+              }`}
+            >
+              <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <Bell size={16} className="text-primary shrink-0" />
+                {!isCollapsed && <span>Alerts &amp; Alarms</span>}
+              </span>
+              {!isCollapsed && (
+                <span className="text-xs font-bold tabular-nums text-muted-foreground">
+                  {unreadCount > 0 ? `${unreadCount} new` : "Manage"}
+                </span>
+              )}
+            </button>
+          </div>
+
           {isCollapsed ? (
             <div className="relative group cursor-pointer" title={isOnline ? "Online & Ready" : "Offline Mode"}>
-              <div className={`w-3.5 h-3.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 10px rgba(34, 197, 94, 0.6)' : 'none' }}></div>
+              <div className={`w-3.5 h-3.5 rounded-full ${isOnline ? "bg-green-500" : "bg-amber-400"}`}></div>
             </div>
           ) : (
             <div className="flex items-center justify-between">
@@ -387,50 +425,12 @@ export function Navigation() {
                 <span className={`text-[10px] font-bold ${isOnline ? "text-green-500" : "text-amber-400"}`}>
                   {isOnline ? "Online" : "Offline"}
                 </span>
-                <div className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500 animate-pulse" : "bg-amber-400"}`} style={{ boxShadow: isOnline ? '0 0 10px rgba(34, 197, 94, 0.4)' : 'none' }}></div>
+                <div className={`w-2.5 h-2.5 rounded-full ${isOnline ? "bg-green-500" : "bg-amber-400"}`}></div>
               </div>
             </div>
           )}
         </div>
       </aside>
-
-      {/* Keep frequent destinations on the bottom bar and move the full list into the drawer. */}
-      <nav aria-label="Quick navigation" className="mobile-bottom-nav md:hidden fixed bottom-0 left-0 z-30 w-full border-t border-border/60 bg-background/95 backdrop-blur-xl">
-        <div className="flex h-[4.25rem] items-stretch justify-around px-2">
-          {mobilePrimaryItems.map((item) => {
-            const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
-            const Icon = item.icon;
-            
-            return (
-              <Link
-                key={item.name}
-                href={item.href}
-                aria-current={isActive ? "page" : undefined}
-                aria-label={item.name}
-                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                  isActive ? "text-primary" : "text-muted-foreground"
-                }`}
-              >
-                <Icon size={21} aria-hidden="true" />
-                <span className="text-[10px] font-semibold leading-tight">
-                  {item.name === "Study Hub" ? "Study" : item.name === "Assessments" ? "Practice" : item.name}
-                </span>
-              </Link>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileDrawerOpen(true)}
-            aria-label="Open all navigation"
-            aria-expanded={mobileDrawerOpen}
-            aria-controls="mobile-navigation-drawer"
-            className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-          >
-            <MoreHorizontal size={22} aria-hidden="true" />
-            <span className="text-xs font-semibold leading-tight">More</span>
-          </button>
-        </div>
-      </nav>
     </>
   );
 }

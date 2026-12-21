@@ -5,10 +5,15 @@
  */
 
 import type {
+  AppNotificationItem,
+  LearningPace,
   LearningRecommendationRecord,
   RevisionScheduleItem,
   StudentCategory,
   StudentGoalRecord,
+  StudyAlarmItem,
+  StudyPlanRow,
+  StudySessionRow,
   SyllabusDocumentRecord,
   TopicMasteryRecord,
 } from "@/types/database";
@@ -79,6 +84,21 @@ export interface SurveyProfile {
   strength: string;
   weakness: string;
   strategy: string;
+  learningPace?: LearningPace;
+  explanationStyle?: string;
+  sessionMinutes?: number;
+  optimalWindow?: string;
+  defaultAlarmTime?: string;
+  struggleAreas?: string[];
+  strengths?: string[];
+  noteFormat?: string;
+  goalsSummary?: string;
+  conversationSummary?: string;
+  updatedAt?: string;
+}
+
+export interface StoredStudyPlan extends StudyPlanRow {
+  sessions: StudySessionRow[];
 }
 
 export interface OfflineChatMessage {
@@ -124,6 +144,10 @@ const KEYS = {
   studentGoals: "passam_student_goals_v1",
   recommendations: "passam_recommendations_v1",
   todayDone: "passam_today_done_v1",
+  alarms: "passam_alarms_v1",
+  notifications: "passam_notifications_v1",
+  demoStudyPlans: "passam_demo_study_plans",
+  soundMuted: "passam_alarm_sound_muted_v1",
 } as const;
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -255,6 +279,55 @@ export function readDemoSurveyStorage(): {
     hasTakenSurvey: !!parsed.has_taken_survey,
     surveyProfile: parsed.survey_profile ?? null,
   };
+}
+
+export function writeDemoSurveyStorage(profile: SurveyProfile): void {
+  safeWriteJson(KEYS.demoSurvey, {
+    has_taken_survey: true,
+    survey_profile: profile,
+    completed_at: new Date().toISOString(),
+  });
+}
+
+export function readLocalAlarms(): StudyAlarmItem[] {
+  const list = safeReadJson<StudyAlarmItem[]>(KEYS.alarms, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalAlarms(alarms: StudyAlarmItem[]): void {
+  safeWriteJson(KEYS.alarms, alarms.slice(0, 50));
+}
+
+export function readLocalNotifications(): AppNotificationItem[] {
+  const list = safeReadJson<AppNotificationItem[]>(KEYS.notifications, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeLocalNotifications(items: AppNotificationItem[]): void {
+  safeWriteJson(KEYS.notifications, items.slice(0, 60));
+}
+
+export function readDemoStudyPlans(): StoredStudyPlan[] {
+  const list = safeReadJson<StoredStudyPlan[]>(KEYS.demoStudyPlans, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function writeDemoStudyPlans(plans: StoredStudyPlan[]): void {
+  safeWriteJson(KEYS.demoStudyPlans, plans.slice(0, 20));
+}
+
+export function readAlarmMuted(): boolean {
+  if (typeof window === "undefined") return false;
+  return localStorage.getItem(KEYS.soundMuted) === "true";
+}
+
+export function writeAlarmMuted(muted: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(KEYS.soundMuted, muted ? "true" : "false");
+  } catch {
+    /* ignore */
+  }
 }
 
 export function readSavedResources(): SavedResource[] {

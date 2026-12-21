@@ -57,6 +57,17 @@ export interface ProfileRow {
     strength: string;
     weakness: string;
     strategy: string;
+    learningPace?: LearningPace;
+    explanationStyle?: string;
+    sessionMinutes?: number;
+    optimalWindow?: string;
+    defaultAlarmTime?: string;
+    struggleAreas?: string[];
+    strengths?: string[];
+    noteFormat?: string;
+    goalsSummary?: string;
+    conversationSummary?: string;
+    updatedAt?: string;
   } | null;
   academic_goals: {
     courseLoad: number;
@@ -65,6 +76,82 @@ export interface ProfileRow {
   } | null;
   created_at: string;
   updated_at: string;
+}
+
+export type LearningPace = "gentle" | "steady" | "intensive";
+
+export interface SubtopicAnalogy {
+  subtopic: string;
+  explanation: string;
+  analogy: string;
+  keyTakeaway: string;
+}
+
+export interface TopicLessonPayload {
+  summary: string;
+  paceLabel: string;
+  estimatedMinutes: number;
+  coreExplanation: string;
+  subtopicAnalogies: SubtopicAnalogy[];
+  workedExample: {
+    prompt: string;
+    steps: string[];
+    solution: string;
+  };
+  keyTakeaways: string[];
+  generatedAt: string;
+}
+
+export interface TopicVerificationQuestion {
+  id: string;
+  subtopic: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface TopicVerificationResult {
+  passed: boolean;
+  score: number;
+  total: number;
+  percentage: number;
+  missedSubtopics: string[];
+  bestPercentage: number;
+  attemptsCount: number;
+  lastAttemptAt: string;
+}
+
+export type NotificationCategory =
+  | "direction"
+  | "reminder"
+  | "alarm"
+  | "achievement"
+  | "warning"
+  | "info";
+
+export interface AppNotificationItem {
+  id: string;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  actionHref?: string;
+  actionLabel?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface StudyAlarmItem {
+  id: string;
+  label: string;
+  timeOfDay: string; // "HH:MM" 24-hour
+  daysOfWeek: number[]; // 0 = Sun ... 6 = Sat
+  leadMinutes: number; // 0, 5, 10, 15, 30
+  soundEnabled: boolean;
+  enabled: boolean;
+  targetHref: string;
+  lastTriggeredKey?: string;
+  createdAt: string;
 }
 
 export interface GradeBand {
@@ -130,6 +217,8 @@ export interface SyllabusTopicRecord {
   confidence: number;
   needs_review: boolean;
   is_completed: boolean;
+  lesson?: TopicLessonPayload | null;
+  verification?: TopicVerificationResult | null;
 }
 
 export interface SyllabusDocumentRecord {
@@ -139,7 +228,7 @@ export interface SyllabusDocumentRecord {
   academic_level: string;
   course_code: string;
   course_title: string;
-  source_type: "pdf" | "docx" | "txt" | "paste";
+  source_type: "pdf" | "docx" | "txt" | "paste" | "generated";
   original_filename: string;
   raw_text: string;
   extraction_confidence: number;

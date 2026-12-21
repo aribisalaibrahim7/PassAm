@@ -22,6 +22,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import Link from "next/link";
+import { useNotifications } from "@/components/notification-provider";
 import { calculateStreakUpdate } from "@/utils/streak";
 import { migrateLegacyMetadata } from "@/utils/supabase/migrator";
 import { setPassamCookie, buildCookieProfile, readCookieProfile } from "@/utils/cookies";
@@ -147,6 +148,7 @@ function getNotificationPermissionServerSnapshot(): NotificationPermission {
 
 export function DashboardClient({ user }: DashboardClientProps) {
   const supabase = createClient();
+  const { notify, openPanel } = useNotifications();
 
   // Live states synced from initial user (and localStorage for demo mode)
   const [upcomingEvents, setUpcomingEvents] = useState<DashboardEvent[]>(user.upcomingEvents);
@@ -158,6 +160,7 @@ export function DashboardClient({ user }: DashboardClientProps) {
   const [surveyProfile, setSurveyProfile] = useState<SurveyProfile | null>(user.surveyProfile);
   const [recentSessions, setRecentSessions] = useState<DashboardSession[]>(user.recentSessions);
   const [chatHistory, setChatHistory] = useState<OfflineChatSession[]>([]);
+  const [nowTs] = useState<number>(() => Date.now());
   const isOnline = useSyncExternalStore(
     subscribeToOnlineStatus,
     getOnlineStatusSnapshot,
@@ -247,34 +250,57 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
   const handleRequestNotificationPermission = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) {
-      alert("This browser does not support desktop notifications.");
+      notify({
+        title: "Browser alerts unsupported",
+        body: "Use PassAm's in-app study alarms and .ics calendar reminders instead.",
+        category: "warning",
+      });
       return;
     }
-    
+
     try {
       const permission = await Notification.requestPermission();
       window.dispatchEvent(new Event("notification-permission-change"));
-      
+
       if (permission === "granted") {
-        new Notification("Notifications Enabled! 🔔", {
-          body: "PassAm will now alert you about upcoming study sessions, assessments, and daily learning goals.",
+        notify({
+          title: "Browser notifications enabled",
+          body: "PassAm will alert you about study alarms, assessments, and daily goals.",
+          category: "achievement",
+        });
+        new Notification("PassAm Alerts Enabled", {
+          body: "You'll now receive study session alerts and assessment reminders.",
+        });
+      } else {
+        notify({
+          title: "Notifications paused",
+          body: "In-app toast alerts and study-time alarm popups remain active.",
+          category: "info",
         });
       }
-    } catch (err) {
-      console.error("Failed to request notification permission:", err);
+    } catch {
+      notify({
+        title: "Could not request permission",
+        body: "Open browser settings to allow notifications, or rely on in-app alarms.",
+        category: "warning",
+      });
     }
   };
 
   const triggerBrowserNotification = () => {
     if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-      new Notification("🔥 Streak Maintained!", {
-        body: `Keep it up, ${user.name}! Your current study streak is at ${studyStreak} days. Check your inbox for the daily report!`,
+      new Notification("Streak Maintained!", {
+        body: `Keep it up, ${user.name}! Your current study streak is at ${studyStreak} days.`,
       });
     }
   };
 
   const handleSendProgressEmail = async () => {
     setIsLoadingEmail(true);
+    const isSchoolOrExam =
+      overview.studentCategory === "secondary" ||
+      overview.studentCategory === "external_exam" ||
+      user.track === "exam_prep";
     try {
       const res = await fetch("/api/daily-reminder", {
         method: "POST",
@@ -282,10 +308,14 @@ export function DashboardClient({ user }: DashboardClientProps) {
         body: JSON.stringify({
           name: user.name,
           email: user.email,
-          gpa: currentGpa,
-          targetGpa: targetGpa,
-          gpaScale: user.gpaScale || "5.0",
-          track: user.track,
+          ...(isSchoolOrExam
+            ? { track: "exam_prep" }
+            : {
+                track: "university",
+                gpa: currentGpa,
+                targetGpa: targetGpa,
+                gpaScale: user.gpaScale || "5.0",
+              }),
           classLevel: user.classLevel,
           targetExam: user.targetExam,
           studyStreak: studyStreak,
@@ -299,11 +329,20 @@ export function DashboardClient({ user }: DashboardClientProps) {
         setIsEmailModalOpen(true);
         triggerBrowserNotification();
       } else {
-        alert(data.error || "Failed to compile progress report.");
+        notify({
+          title: "Digest failed",
+          body: data.error || "Failed to compile progress report.",
+          category: "warning",
+          persist: false,
+        });
       }
-    } catch (err) {
-      console.error("Error triggering progress email:", err);
-      alert("Could not load progress email simulation.");
+    } catch {
+      notify({
+        title: "Could not load digest",
+        body: "Check your connection and try again.",
+        category: "warning",
+        persist: false,
+      });
     } finally {
       setIsLoadingEmail(false);
     }
@@ -624,7 +663,12 @@ export function DashboardClient({ user }: DashboardClientProps) {
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (error) {
       console.error("Failed to save schedule:", error);
-      alert("Failed to save schedule.");
+      notify({
+        title: "Could not save event",
+        body: "Please check your date/time and try again.",
+        category: "warning",
+        persist: false,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -967,36 +1011,69 @@ export function DashboardClient({ user }: DashboardClientProps) {
               </p>
             </div>
           </div>
-        ) : (
-          <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
-            <div className="flex justify-between items-start">
-              <div className="space-y-1">
-                <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                  Exam Readiness
-                </p>
-                <p className="text-3xl font-black tabular-nums">
-                  {overview.readinessPct}%
-                  <span className="text-xs font-bold text-primary ml-2">
-                    {overview.readinessBand}
+        ) : (() => {
+          const daysLeft = overview.examDate
+            ? Math.max(
+                0,
+                Math.ceil((Date.parse(overview.examDate) - nowTs) / (24 * 60 * 60 * 1000))
+              )
+            : null;
+          return (
+            <div className="glass p-4 sm:p-6 rounded-3xl flex flex-col justify-between gap-4 hover-glide relative overflow-hidden group border border-border/50">
+              <div className="flex justify-between items-start gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                    Exam Readiness
+                  </p>
+                  <p className="text-3xl font-black tabular-nums">
+                    {overview.readinessPct}%
+                    <span className="text-xs font-bold text-primary ml-2">
+                      {overview.readinessBand}
+                    </span>
+                  </p>
+                  <p className="text-sm font-bold text-foreground">
+                    {user.targetExam || "Secondary & External Exam Prep"}
+                  </p>
+                </div>
+                <div className="p-3 bg-primary/10 text-primary rounded-2xl shrink-0">
+                  <Target size={20} />
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-3 border-t border-border/20">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Syllabus coverage</span>
+                    <span className="font-bold text-foreground tabular-nums">
+                      {overview.syllabusCoveragePct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-border/40 overflow-hidden">
+                    <div
+                      className="h-full bg-primary transition-all duration-300"
+                      style={{ width: `${overview.syllabusCoveragePct}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-muted-foreground tabular-nums">
+                  <span>
+                    {overview.masteredTopicsCount} mastered
+                    {user.classLevel ? ` · ${user.classLevel}` : ""}
                   </span>
-                </p>
-                <p className="text-sm font-bold text-foreground">
-                  {user.targetExam || "Secondary & External Exam Prep"}
-                </p>
-              </div>
-              <div className="p-3 bg-primary/10 text-primary rounded-2xl">
-                <Target size={20} />
+                  {daysLeft !== null ? (
+                    <span className="text-primary font-bold">
+                      {daysLeft === 0 ? "Exam day" : `${daysLeft}d left`}
+                    </span>
+                  ) : (
+                    <Link href="/assessments?mode=exam" className="text-primary hover:underline">
+                      Take Mock →
+                    </Link>
+                  )}
+                </div>
               </div>
             </div>
-            <div className="space-y-1.5 pt-3 border-t border-border/20 text-xs font-semibold text-muted-foreground">
-              <p>{user.classLevel || "Build confidence one syllabus topic at a time"}</p>
-              <p className="text-[11px] tabular-nums">
-                Coverage: {overview.syllabusCoveragePct}% · Mastered topics: {overview.masteredTopicsCount}
-                {overview.examDate ? ` · Exam: ${overview.examDate}` : ""}
-              </p>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Card 2: Live Study Streak Metric Graph Card */}
         <div className="glass p-6 rounded-3xl flex flex-col justify-between gap-4 border border-orange-500/20 bg-orange-500/5 relative overflow-hidden group md:col-span-2">
@@ -1435,12 +1512,20 @@ export function DashboardClient({ user }: DashboardClientProps) {
                 )}
 
                 <button
+                  onClick={() => openPanel("alarms")}
+                  type="button"
+                  className="w-full text-center bg-foreground/5 hover:bg-foreground/10 text-foreground font-bold text-xs py-2.5 rounded-xl border border-border transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  Manage Study Alarms
+                </button>
+
+                <button
                   onClick={handleSendProgressEmail}
                   disabled={isLoadingEmail}
                   type="button"
                   className="w-full text-center bg-foreground/5 hover:bg-foreground/10 text-foreground font-bold text-xs py-2.5 rounded-xl border border-border transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 >
-                  {isLoadingEmail ? "Compiling Report..." : "Simulate Daily Email"}
+                  {isLoadingEmail ? "Compiling Report..." : "Preview Daily Digest"}
                 </button>
               </div>
             </div>

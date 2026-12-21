@@ -114,6 +114,7 @@ export const createStudyPlanSchema = z.object({
   exam_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD"),
   weekly_hours: z.number().min(1).max(60).default(10),
   subject_ids: z.array(z.string().uuid()).max(12).optional(),
+  syllabus_ids: z.array(z.string().min(1).max(120)).max(12).optional(),
   free_slots: z.array(freeSlotSchema).max(28).optional(),
 });
 

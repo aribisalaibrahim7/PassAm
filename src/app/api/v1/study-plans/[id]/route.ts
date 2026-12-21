@@ -57,13 +57,13 @@ export async function POST(
   if (error) return apiError(500, "INTERNAL_ERROR", "Failed to load study plan.");
   if (!plan) return apiError(404, "NOT_FOUND", "Study plan not found.");
 
-  // Remove uncompleted scheduled sessions before regenerating
+  // Remove uncompleted scheduled & skipped sessions before regenerating (keeps done sessions intact)
   await supabase
     .from("study_sessions")
     .delete()
     .eq("plan_id", id)
     .eq("user_id", user.id)
-    .eq("status", "scheduled");
+    .in("status", ["scheduled", "skipped"]);
 
   const topics = await loadUserTopicSignals(supabase, user.id, plan.track);
   const { sessions: draftSessions, rationale } = generateDeterministicSchedule({
@@ -102,3 +102,33 @@ export async function POST(
 
   return NextResponse.json({ plan: updatedPlan ?? plan, sessions: sessions ?? [] });
 }
+
+export async function DELETE(
+  _req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireStudentStrict();
+  if (!auth.ok) return auth.response;
+
+  const { id } = await context.params;
+  const { supabase, user } = auth.session;
+
+  await supabase
+    .from("study_sessions")
+    .delete()
+    .eq("plan_id", id)
+    .eq("user_id", user.id);
+
+  const { error } = await supabase
+    .from("study_plans")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", user.id);
+
+  if (error) {
+    return apiError(500, "INTERNAL_ERROR", "Failed to delete study plan.");
+  }
+
+  return NextResponse.json({ deleted: true });
+}
+

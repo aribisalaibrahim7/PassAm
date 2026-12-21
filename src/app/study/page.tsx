@@ -20,9 +20,18 @@ import type { SyllabusDocumentRecord, TopicMasteryRecord } from "@/types/databas
 import {
   Mic, Send, Paperclip, Loader2, Square, FileText, Image as ImageIcon, X, Check,
   BrainCircuit, StopCircle, Trash2, Plus, Menu,
-  Pencil, MessageSquare, Wifi,
+  Pencil, Wifi, Copy, Download, Share2, Printer,
+  MessageSquare,
 } from "lucide-react";
 import { AIResponseContent } from "@/components/ai-response-content";
+import { useNotifications } from "@/components/notification-provider";
+import {
+  copyTextToClipboard,
+  formatSessionAsMarkdown,
+  shareSessionNotes,
+  triggerMarkdownDownload,
+  triggerPrintableNotesExport,
+} from "@/lib/study/export-notes";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type ChatMessage = OfflineChatMessage;
@@ -49,11 +58,14 @@ const newSession = (): ChatSession => ({
 
 // ─── Component ───────────────────────────────────────────────────────────────
 export default function StudyHub() {
+  const { notify } = useNotifications();
   const [userProfile, setUserProfile] = useState<SurveyProfile | null>(null);
   const [isDemo, setIsDemo] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeId, setActiveId] = useState<string>("");
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [copiedAll, setCopiedAll] = useState(false);
 
   // Sidebar
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -720,13 +732,13 @@ export default function StudyHub() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
             {syllabi.length > 0 && (
               <select
                 value={activeSyllabusId}
                 onChange={(e) => setActiveSyllabusId(e.target.value)}
                 aria-label="Active syllabus context"
-                className="hidden sm:block max-w-[170px] rounded-xl border border-border bg-background/70 px-2.5 py-1.5 text-xs font-semibold text-foreground"
+                className="hidden lg:block max-w-[160px] rounded-xl border border-border bg-background/70 px-2.5 py-1.5 text-xs font-semibold text-foreground"
               >
                 <option value="">General Tutor</option>
                 {syllabi.map((s) => (
@@ -736,23 +748,132 @@ export default function StudyHub() {
                 ))}
               </select>
             )}
+            {activeSession && activeSession.messages.length > 0 && (
+              <div className="flex items-center gap-1 rounded-xl border border-border/60 bg-background/60 p-0.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const syl = syllabi.find((s) => s.id === activeSyllabusId);
+                    const md = formatSessionAsMarkdown(
+                      activeSession,
+                      syl ? `${syl.course_code ? `${syl.course_code} ` : ""}${syl.course_title}` : undefined
+                    );
+                    const ok = await copyTextToClipboard(md);
+                    if (ok) {
+                      setCopiedAll(true);
+                      window.setTimeout(() => setCopiedAll(false), 1800);
+                      notify({
+                        title: "Chat copied as notes",
+                        body: "Paste your formatted notes anywhere you study.",
+                        category: "achievement",
+                        persist: false,
+                      });
+                    } else {
+                      notify({
+                        title: "Could not copy",
+                        body: "Try downloading the notes file instead.",
+                        category: "warning",
+                        persist: false,
+                      });
+                    }
+                  }}
+                  aria-label="Copy full chat as notes"
+                  title="Copy full chat as notes"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground cursor-pointer"
+                >
+                  {copiedAll ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const syl = syllabi.find((s) => s.id === activeSyllabusId);
+                    triggerMarkdownDownload(
+                      activeSession,
+                      syl ? `${syl.course_code ? `${syl.course_code} ` : ""}${syl.course_title}` : undefined
+                    );
+                    notify({
+                      title: "Markdown notes downloaded",
+                      body: `Saved "${activeSession.title || "PassAm Study Notes"}" (.md).`,
+                      category: "achievement",
+                      persist: false,
+                    });
+                  }}
+                  aria-label="Download chat as Markdown notes"
+                  title="Download notes (.md)"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground cursor-pointer"
+                >
+                  <Download size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const syl = syllabi.find((s) => s.id === activeSyllabusId);
+                    triggerPrintableNotesExport(
+                      activeSession,
+                      syl ? `${syl.course_code ? `${syl.course_code} ` : ""}${syl.course_title}` : undefined
+                    );
+                    notify({
+                      title: "Opening printable PDF view",
+                      body: "Choose Save as PDF in the print dialog.",
+                      category: "info",
+                      persist: false,
+                    });
+                  }}
+                  aria-label="Print or save chat as PDF notes"
+                  title="Print / Save as PDF"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground cursor-pointer"
+                >
+                  <Printer size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const syl = syllabi.find((s) => s.id === activeSyllabusId);
+                    const result = await shareSessionNotes(
+                      activeSession,
+                      syl ? `${syl.course_code ? `${syl.course_code} ` : ""}${syl.course_title}` : undefined
+                    );
+                    if (result === "shared") {
+                      notify({
+                        title: "Notes shared",
+                        body: "Your study chat was sent via the share menu.",
+                        category: "achievement",
+                        persist: false,
+                      });
+                    } else if (result === "copied") {
+                      notify({
+                        title: "Copied to share",
+                        body: "Share sheet isn't available here—notes were copied to your clipboard.",
+                        category: "info",
+                        persist: false,
+                      });
+                    }
+                  }}
+                  aria-label="Share chat notes"
+                  title="Share notes"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground cursor-pointer"
+                >
+                  <Share2 size={14} />
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={toggleLowDataMode}
               aria-pressed={lowDataMode}
               title={lowDataMode ? "Disable Low-Data Mode" : "Enable Low-Data Mode for concise responses"}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 lowDataMode
                   ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
                   : "glass border-border text-muted-foreground hover:text-foreground"
               }`}
             >
               <Wifi size={12} />
-              <span className="hidden sm:inline">{lowDataMode ? "Low-Data On" : "Low-Data"}</span>
+              <span className="hidden xl:inline">{lowDataMode ? "Low-Data On" : "Low-Data"}</span>
             </button>
             <button
               onClick={createNewChat}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground rounded-xl text-xs font-bold hover:bg-primary/90 transition-all cursor-pointer shadow-sm shadow-primary/20"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground rounded-xl text-xs font-bold hover:bg-primary/90 transition-all cursor-pointer shadow-sm shadow-primary/20 whitespace-nowrap shrink-0"
             >
               <Plus size={13} /> <span className="hidden sm:inline">New Chat</span>
             </button>
@@ -822,9 +943,37 @@ export default function StudyHub() {
                     <p className="whitespace-pre-wrap text-sm font-semibold leading-relaxed">{msg.content}</p>
                   )}
                   {msg.id !== "welcome-1" && (
-                    <p className={`mt-3 text-[10px] font-medium ${msg.role === "user" ? "text-primary-foreground/65" : "text-muted-foreground/70"}`}>
-                      {new Date(msg.timestamp).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}
-                    </p>
+                    <div className="mt-3 flex items-center justify-between gap-3">
+                      <p className={`text-[10px] font-medium tabular-nums ${msg.role === "user" ? "text-primary-foreground/65" : "text-muted-foreground/70"}`}>
+                        {new Date(msg.timestamp).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyTextToClipboard(msg.content);
+                          if (ok) {
+                            setCopiedMsgId(msg.id);
+                            window.setTimeout(() => setCopiedMsgId(null), 1600);
+                            notify({
+                              title: "Message copied",
+                              body: "Copied to your clipboard.",
+                              category: "achievement",
+                              persist: false,
+                              durationMs: 2200,
+                            });
+                          }
+                        }}
+                        aria-label="Copy message"
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${
+                          msg.role === "user"
+                            ? "text-primary-foreground/75 hover:text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {copiedMsgId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedMsgId === msg.id ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>

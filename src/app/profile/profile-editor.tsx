@@ -304,13 +304,21 @@ export function ProfileEditor({
         </div>
 
         {!isEditing && (
-          <button
-            onClick={() => setIsEditing(true)}
-            aria-label="Edit profile"
-            className="p-2.5 bg-foreground/5 hover:bg-foreground/10 rounded-xl border border-border transition-colors text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <Edit2 size={16} />
-          </button>
+          <div className="flex items-center gap-2">
+            <a
+              href="/survey"
+              className="px-3 py-2 bg-foreground/5 hover:bg-foreground/10 rounded-xl border border-border text-xs font-semibold text-foreground whitespace-nowrap"
+            >
+              Retake Survey
+            </a>
+            <button
+              onClick={() => setIsEditing(true)}
+              aria-label="Edit profile"
+              className="p-2.5 bg-foreground/5 hover:bg-foreground/10 rounded-xl border border-border transition-colors text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <Edit2 size={16} />
+            </button>
+          </div>
         )}
       </div>
 

@@ -28,6 +28,7 @@ export const viewport: Viewport = {
 
 import { ContentWrapper } from "@/components/content-wrapper";
 import { OfflineSyncProvider } from "@/components/offline-sync-provider";
+import { NotificationProvider } from "@/components/notification-provider";
 
 export default function RootLayout({
   children,
@@ -47,12 +48,14 @@ export default function RootLayout({
           <div className="aurora-blob blob-3"></div>
         </div>
 
-        <Navigation />
-        <OfflineSyncProvider />
-        {/* Main Content Area - padded to account for mobile bottom nav and desktop sidebar */}
-        <ContentWrapper>
-          {children}
-        </ContentWrapper>
+        <NotificationProvider>
+          <Navigation />
+          <OfflineSyncProvider />
+          {/* Main Content Area - padded for mobile top header and desktop sidebar */}
+          <ContentWrapper>
+            {children}
+          </ContentWrapper>
+        </NotificationProvider>
       </body>
     </html>
   );

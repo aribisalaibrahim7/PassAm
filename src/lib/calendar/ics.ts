@@ -5,6 +5,7 @@ export interface IcsSessionInput {
   startsAt: string;
   endsAt: string;
   notes?: string;
+  leadMinutes?: number;
 }
 
 function formatIcsUtc(dateStr: string): string {
@@ -39,6 +40,7 @@ export function generateStudyPlanIcs(
   ];
 
   for (const s of sessions) {
+    const lead = Number.isFinite(s.leadMinutes) ? Math.max(0, Number(s.leadMinutes)) : 15;
     lines.push(
       "BEGIN:VEVENT",
       `UID:passam-session-${s.id}@passam.app`,
@@ -49,9 +51,9 @@ export function generateStudyPlanIcs(
       `DESCRIPTION:${escapeIcsText(s.notes || `${s.sessionType} session via PassAm`)}`,
       "LOCATION:PassAm Offline Study Hub",
       "BEGIN:VALARM",
-      "TRIGGER:-PT15M",
+      `TRIGGER:-PT${lead}M`,
       "ACTION:DISPLAY",
-      `DESCRIPTION:${escapeIcsText(`Reminder: ${s.title}`)}`,
+      `DESCRIPTION:${escapeIcsText(`Study Time: ${s.title}`)}`,
       "END:VALARM",
       "END:VEVENT"
     );

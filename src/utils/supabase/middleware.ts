@@ -136,26 +136,54 @@ export async function updateSession(request: NextRequest) {
     }
   }
 
-  const isProtectedRoute =
-    request.nextUrl.pathname.startsWith("/dashboard") ||
-    request.nextUrl.pathname.startsWith("/study") ||
-    request.nextUrl.pathname.startsWith("/assessments") ||
-    request.nextUrl.pathname.startsWith("/resources") ||
-    request.nextUrl.pathname.startsWith("/profile");
+  const pathname = request.nextUrl.pathname;
+  const protectedPrefixes = [
+    "/dashboard",
+    "/study",
+    "/curriculum",
+    "/study-plan",
+    "/analytics",
+    "/assessments",
+    "/revision",
+    "/resources",
+    "/quizzes",
+    "/profile",
+    "/library",
+    "/results",
+    "/take",
+  ];
+  const isProtectedRoute = protectedPrefixes.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
 
   const isAuthRoute =
-    request.nextUrl.pathname.startsWith("/login") ||
-    request.nextUrl.pathname.startsWith("/register");
+    pathname.startsWith("/login") ||
+    pathname.startsWith("/register");
 
-  if (!isAuthenticated && isProtectedRoute) {
+  const isSurveyRoute = pathname === "/survey" || pathname.startsWith("/survey/");
+
+  if (!isAuthenticated && (isProtectedRoute || isSurveyRoute)) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
   }
 
+  // First-time signup survey lock: block all workspace routes until survey is completed
+  const hasSurveyCookie = request.cookies.get("passam_survey_done")?.value === "true";
+  const hasUserSurvey =
+    Boolean(user?.user_metadata?.has_taken_survey) ||
+    Boolean(user?.user_metadata?.survey_profile);
+  const surveyCompleted = isDemo ? hasSurveyCookie : hasUserSurvey || hasSurveyCookie;
+
+  if (isAuthenticated && isProtectedRoute && !surveyCompleted) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/survey";
+    return NextResponse.redirect(url);
+  }
+
   if (isAuthenticated && isAuthRoute) {
     const url = request.nextUrl.clone();
-    url.pathname = "/dashboard";
+    url.pathname = surveyCompleted ? "/dashboard" : "/survey";
     return NextResponse.redirect(url);
   }
 

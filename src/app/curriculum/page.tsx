@@ -14,16 +14,25 @@ import {
   Loader2,
   MessageSquare,
   Plus,
+  RotateCcw,
   Sparkles,
   Target,
   Trash2,
+  Trophy,
   Upload,
+  Wand2,
 } from "lucide-react";
+import { CurriculumLearningModal } from "@/components/curriculum-learning-modal";
+import { useNotifications } from "@/components/notification-provider";
+import { paceDisplayLabel } from "@/lib/curriculum/generators";
 import { resolveOfflineUser } from "@/lib/offline/auth-cache";
 import {
   deleteLocalSyllabus,
+  readDemoProfileStorage,
+  readDemoSurveyStorage,
   readLocalSyllabi,
   saveLocalSyllabus,
+  type SurveyProfile,
 } from "@/utils/demo-storage";
 import type { SyllabusDocumentRecord, SyllabusTopicRecord } from "@/types/database";
 
@@ -42,19 +51,22 @@ Module 4: Sorting and Searching Algorithms
 - Hash tables and collision resolution`;
 
 export default function CurriculumPage() {
+  const { notify } = useNotifications();
   const [syllabi, setSyllabi] = useState<SyllabusDocumentRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isDemo, setIsDemo] = useState(false);
+  const [surveyProfile, setSurveyProfile] = useState<SurveyProfile | null>(null);
 
   // Builder / Editor state
-  const [inputMode, setInputMode] = useState<"upload" | "paste">("upload");
+  const [inputMode, setInputMode] = useState<"generate" | "upload" | "paste">("generate");
   const [courseCode, setCourseCode] = useState("");
   const [courseTitle, setCourseTitle] = useState("");
   const [academicLevel, setAcademicLevel] = useState("");
+  const [courseGoals, setCourseGoals] = useState("");
   const [rawText, setRawText] = useState("");
   const [originalFilename, setOriginalFilename] = useState("");
-  const [sourceType, setSourceType] = useState<"pdf" | "docx" | "txt" | "paste">("paste");
+  const [sourceType, setSourceType] = useState<"pdf" | "docx" | "txt" | "paste" | "generated">("generated");
 
   const [parsing, setParsing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -62,15 +74,25 @@ export default function CurriculumPage() {
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; text: string } | null>(null);
 
   const [newTopicTitle, setNewTopicTitle] = useState("");
+  const [learningModal, setLearningModal] = useState<{
+    topicId: string;
+    initialMode: "lesson" | "quiz";
+  } | null>(null);
 
   const activeSyllabus = syllabi.find((s) => s.id === selectedId) ?? null;
+  const activeLearningTopic = learningModal
+    ? activeSyllabus?.topics?.find((t) => t.id === learningModal.topicId) ?? null
+    : null;
 
   useEffect(() => {
     let active = true;
     (async () => {
       const identity = await resolveOfflineUser();
       const demoMode = !identity || identity.isDemo;
-      if (active) setIsDemo(demoMode);
+      if (active) {
+        setIsDemo(demoMode);
+        setSurveyProfile(readDemoSurveyStorage().surveyProfile);
+      }
 
       const cached = readLocalSyllabi();
       if (active && cached.length > 0) {
@@ -215,6 +237,63 @@ export default function CurriculumPage() {
     }
   };
 
+  const handleGenerateCurriculum = async () => {
+    const title = courseTitle.trim();
+    if (title.length < 2) {
+      setFeedback({
+        type: "error",
+        text: "Type a course or subject name first (for example, SS3 Physics or CSC 201).",
+      });
+      return;
+    }
+
+    setFeedback(null);
+    setParsing(true);
+    try {
+      const demoProf = readDemoProfileStorage();
+      const res = await fetch("/api/v1/syllabi/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          course_code: courseCode.trim(),
+          course_title: title,
+          academic_level: academicLevel.trim(),
+          goals: courseGoals.trim(),
+          learning_pace: surveyProfile?.learningPace ?? "steady",
+          explanation_style: surveyProfile?.explanationStyle ?? "",
+          student_category: demoProf.studentCategory,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.syllabus) {
+        setFeedback({
+          type: "error",
+          text: data?.error?.message || "Could not generate curriculum for this subject.",
+        });
+        return;
+      }
+
+      persistSyllabus(data.syllabus as SyllabusDocumentRecord);
+      setFeedback({
+        type: "ok",
+        text: `Generated "${title}" tailored to your ${paceDisplayLabel(surveyProfile?.learningPace).toLowerCase()}. Open any topic to learn with analogies and verify understanding.`,
+      });
+      notify({
+        title: "Course curriculum ready",
+        body: `${(data.syllabus.topics ?? []).length} modules created for ${title}.`,
+        category: "achievement",
+      });
+      setCourseGoals("");
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Could not reach the curriculum generator. Check your connection and try again.",
+      });
+    } finally {
+      setParsing(false);
+    }
+  };
+
   const updateActiveTopics = (
     updater: (topics: SyllabusTopicRecord[]) => SyllabusTopicRecord[]
   ) => {
@@ -229,6 +308,12 @@ export default function CurriculumPage() {
       updated_at: new Date().toISOString(),
     };
     persistSyllabus(updated);
+  };
+
+  const handlePatchTopic = (topicId: string, patch: Partial<SyllabusTopicRecord>) => {
+    updateActiveTopics((list) =>
+      list.map((t) => (t.id === topicId ? { ...t, ...patch } : t))
+    );
   };
 
   const handleMoveTopic = (idx: number, delta: -1 | 1) => {
@@ -377,8 +462,10 @@ export default function CurriculumPage() {
     setSelectedId(null);
     setCourseCode("");
     setCourseTitle("");
+    setCourseGoals("");
     setRawText("");
     setOriginalFilename("");
+    setInputMode("generate");
     setFeedback(null);
   };
 
@@ -395,21 +482,21 @@ export default function CurriculumPage() {
             <BookOpen size={14} /> My Curriculum
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight">
-            Syllabus Upload &amp; Topic Verifier
+            Course Builder &amp; Topic Mastery
           </h1>
           <p className="text-sm text-muted-foreground max-w-2xl">
-            Upload your departmental course outline or exam syllabus (PDF, DOCX, TXT, or pasted
-            notes). Review extracted topics once, then generate diagnostics, notes, and exams
-            strictly grounded in your approved outline.
+            Type any course or subject to generate a syllabus tailored to your survey pace, or
+            upload/paste an outline. Learn each lesson with everyday analogies, verify mastery with
+            a 5-question quiz (70%+), and unlock full course exam prep.
           </p>
         </div>
 
         <button
           type="button"
           onClick={startNewCourse}
-          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer shrink-0"
+          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <Plus size={16} /> Add Course Syllabus
+          <Plus size={16} /> New Course
         </button>
       </header>
 
@@ -523,11 +610,25 @@ export default function CurriculumPage() {
                     pasted text.
                   </p>
                 </div>
-                <div className="flex rounded-xl border border-border/60 bg-background/50 p-1">
+                <div className="flex flex-wrap rounded-xl border border-border/60 bg-background/50 p-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInputMode("generate");
+                      setSourceType("generated");
+                    }}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                      inputMode === "generate"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Wand2 size={13} /> Generate Course
+                  </button>
                   <button
                     type="button"
                     onClick={() => setInputMode("upload")}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                       inputMode === "upload"
                         ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground"
@@ -538,7 +639,7 @@ export default function CurriculumPage() {
                   <button
                     type="button"
                     onClick={() => setInputMode("paste")}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                       inputMode === "paste"
                         ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground"
@@ -589,7 +690,58 @@ export default function CurriculumPage() {
                 />
               </div>
 
-              {inputMode === "upload" ? (
+              {inputMode === "generate" ? (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-foreground">
+                        Tailored to your learning survey:{" "}
+                        <span className="text-primary">
+                          {paceDisplayLabel(surveyProfile?.learningPace)}
+                        </span>
+                      </p>
+                      <p className="text-muted-foreground">
+                        {surveyProfile?.explanationStyle
+                          ? `Style: ${surveyProfile.explanationStyle}`
+                          : "Lessons include relatable everyday analogies for every subtopic plus a 5-question verification quiz."}
+                      </p>
+                    </div>
+                    <Link
+                      href="/survey"
+                      className="text-primary font-bold hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Adjust Pace →
+                    </Link>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-muted-foreground mb-1">
+                      Specific goal or focus areas (optional)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={courseGoals}
+                      onChange={(e) => setCourseGoals(e.target.value)}
+                      placeholder="e.g. Focus heavily on organic chemistry reactions, WAEC past questions, and simple analogies."
+                      className="w-full rounded-xl border border-border/60 bg-background/60 p-3 text-sm focus:border-primary focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={parsing}
+                    onClick={() => void handleGenerateCurriculum()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {parsing ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Wand2 size={16} />
+                    )}
+                    {parsing ? "Building Course Curriculum..." : "Generate Tailored Curriculum"}
+                  </button>
+                </div>
+              ) : inputMode === "upload" ? (
                 <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border/70 bg-background/40 px-6 py-10 text-center hover:border-primary/60 transition-colors cursor-pointer">
                   <FileText size={30} className="text-primary mb-2" />
                   <span className="text-sm font-bold text-foreground">
@@ -746,30 +898,71 @@ export default function CurriculumPage() {
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-border/40">
                   <Link
                     href={`/assessments?mode=diagnostic&syllabusId=${activeSyllabus.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                   >
                     <Target size={14} className="text-primary" /> Start Diagnostic Test
                   </Link>
                   <Link
                     href={`/assessments?mode=practice&syllabusId=${activeSyllabus.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                   >
                     <GraduationCap size={14} className="text-primary" /> Practice Topics
                   </Link>
                   <Link
                     href={`/assessments?mode=exam&syllabusId=${activeSyllabus.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                   >
                     <FileText size={14} className="text-primary" /> Timed Exam Simulation
                   </Link>
                   <Link
                     href={`/study?syllabusId=${activeSyllabus.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-foreground/5 hover:bg-foreground/10 border border-border/50 px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
                   >
                     <MessageSquare size={14} className="text-primary" /> Study with AI Tutor
                   </Link>
                 </div>
               </div>
+
+              {/* Full Course Exam Preparation Studio (unlocked at 100% verified topics) */}
+              {activeTopics.length > 0 && completedCount === activeTopics.length && (
+                <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <Trophy size={14} /> Full Course Exam Prep Unlocked
+                      </p>
+                      <h3 className="text-lg font-extrabold text-foreground">
+                        All {activeTopics.length} topics verified in {activeSyllabus.course_title}
+                      </h3>
+                      <p className="text-xs text-muted-foreground max-w-2xl">
+                        You passed the topic check for every module in this curriculum. Consolidate
+                        mastery with a full timed mock exam, spaced revision deck, or AI tutor exam
+                        drill.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    <Link
+                      href={`/assessments?mode=exam&syllabusId=${activeSyllabus.id}`}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white whitespace-nowrap shrink-0"
+                    >
+                      <FileText size={14} /> Full Timed Mock Exam
+                    </Link>
+                    <Link
+                      href="/revision"
+                      className="inline-flex items-center gap-2 rounded-xl border border-border/60 bg-background/80 hover:bg-background px-4 py-2.5 text-xs font-bold whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw size={14} className="text-primary" /> Review Spaced Queue
+                    </Link>
+                    <Link
+                      href={`/study?syllabusId=${activeSyllabus.id}`}
+                      className="inline-flex items-center gap-2 rounded-xl border border-border/60 bg-background/80 hover:bg-background px-4 py-2.5 text-xs font-bold whitespace-nowrap shrink-0"
+                    >
+                      <MessageSquare size={14} className="text-primary" /> AI Exam Revision Drill
+                    </Link>
+                  </div>
+                </div>
+              )}
 
               {/* Editable Topic Tree */}
               <div className="rounded-2xl border border-border/50 bg-card/80 p-6 space-y-4">
@@ -792,14 +985,28 @@ export default function CurriculumPage() {
                         <input
                           type="checkbox"
                           checked={topic.is_completed}
-                          aria-label={`Mark ${topic.title} completed`}
-                          onChange={() =>
-                            updateActiveTopics((list) =>
-                              list.map((t) =>
-                                t.id === topic.id ? { ...t, is_completed: !t.is_completed } : t
-                              )
-                            )
+                          aria-label={
+                            topic.is_completed
+                              ? `Unmark ${topic.title}`
+                              : `Verify ${topic.title} with quiz to complete`
                           }
+                          onChange={() => {
+                            if (topic.is_completed) {
+                              updateActiveTopics((list) =>
+                                list.map((t) =>
+                                  t.id === topic.id ? { ...t, is_completed: false } : t
+                                )
+                              );
+                            } else {
+                              notify({
+                                title: "Verify understanding first",
+                                body: `Pass the 5-question quiz (70%+) to mark "${topic.title}" complete.`,
+                                category: "direction",
+                                persist: false,
+                              });
+                              setLearningModal({ topicId: topic.id, initialMode: "quiz" });
+                            }
+                          }}
                           className="h-4 w-4 accent-primary cursor-pointer"
                         />
                         <span className="text-xs font-bold text-muted-foreground tabular-nums w-6">
@@ -856,27 +1063,66 @@ export default function CurriculumPage() {
                         </button>
                       </div>
 
-                      <div className="pl-8">
-                        <label className="block text-[11px] text-muted-foreground mb-1">
-                          Subtopics (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={topic.subtopics.join(", ")}
-                          onChange={(e) => {
-                            const subs = e.target.value
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            updateActiveTopics((list) =>
-                              list.map((t) =>
-                                t.id === topic.id ? { ...t, subtopics: subs } : t
-                              )
-                            );
-                          }}
-                          placeholder="Add subtopics separated by commas..."
-                          className="w-full rounded-lg border border-border/30 bg-background/40 px-2.5 py-1.5 text-xs text-muted-foreground focus:text-foreground focus:border-primary focus:outline-none"
-                        />
+                      <div className="pl-8 space-y-2.5">
+                        <div>
+                          <label className="block text-[11px] text-muted-foreground mb-1">
+                            Subtopics (comma-separated)
+                          </label>
+                          <input
+                            type="text"
+                            value={topic.subtopics.join(", ")}
+                            onChange={(e) => {
+                              const subs = e.target.value
+                                .split(",")
+                                .map((s) => s.trim())
+                                .filter(Boolean);
+                              updateActiveTopics((list) =>
+                                list.map((t) =>
+                                  t.id === topic.id ? { ...t, subtopics: subs } : t
+                                )
+                              );
+                            }}
+                            placeholder="Add subtopics separated by commas..."
+                            className="w-full rounded-lg border border-border/30 bg-background/40 px-2.5 py-1.5 text-xs text-muted-foreground focus:text-foreground focus:border-primary focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {topic.verification?.passed ? (
+                              <span className="font-semibold text-emerald-400">
+                                Verified {topic.verification.bestPercentage}%
+                              </span>
+                            ) : topic.verification ? (
+                              <span className="font-semibold text-amber-400">
+                                Best {topic.verification.bestPercentage}% · Retry quiz (70%+)
+                              </span>
+                            ) : (
+                              <span>Not verified · Pass 5-Q quiz to complete</span>
+                            )}
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLearningModal({ topicId: topic.id, initialMode: "lesson" })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 hover:bg-primary/25 text-primary px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <BookOpen size={13} /> Study Lesson &amp; Analogies
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLearningModal({ topicId: topic.id, initialMode: "quiz" })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 hover:bg-foreground/5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Target size={13} /> {topic.verification?.passed ? "Retake Check" : "Verify Quiz"}
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -910,6 +1156,16 @@ export default function CurriculumPage() {
           )}
         </section>
       </div>
+
+      {activeSyllabus && activeLearningTopic && learningModal && (
+        <CurriculumLearningModal
+          syllabus={activeSyllabus}
+          topic={activeLearningTopic}
+          initialMode={learningModal.initialMode}
+          onClose={() => setLearningModal(null)}
+          onUpdateTopic={handlePatchTopic}
+        />
+      )}
     </div>
   );
 }
